@@ -2,6 +2,12 @@
 set -eEuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+case "${ROOT_DIR}" in
+/mnt/*)
+  echo "[警告] 正在 WSL /mnt/* (DrvFs) 下构建：chmod 不生效，文件会被打包为 0755，哈希与 Linux/CI 不一致。" >&2
+  echo "[警告] 请复制到 Linux 原生目录（如 /tmp）或使用 CI 构建发布包。" >&2
+  ;;
+esac
 VERSION="$(tr -d '\r\n' <"${ROOT_DIR}/VERSION")"
 DIST_DIR="${ROOT_DIR}/dist"
 PACKAGE_DIR="${DIST_DIR}/singbox-manager-${VERSION}"

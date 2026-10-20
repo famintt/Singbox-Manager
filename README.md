@@ -145,8 +145,8 @@ tests/smoke.sh               冒烟测试
 ## 发布流程
 
 1. 更新代码与 `VERSION`
-2. `bash scripts/build-release-bundle.sh`，将新校验值同步到 `install.sh`
-3. 上传 bundle、checksums.txt、install.sh 到 GitHub Release
+2. 在 **Linux 原生文件系统**（或 CI runner）执行 `bash scripts/build-release-bundle.sh`，将新校验值同步到 `install.sh`；不要在 WSL `/mnt/*`（DrvFs 会伪造 0777 权限）或 Git-for-Windows/MSYS 下构建，否则 bundle 哈希与 CI 不一致
+3. 上传 bundle、checksums.txt、install.sh、install.sh.sha256 到 GitHub Release
 
 ### 可选：二进制镜像源
 

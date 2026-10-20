@@ -53,7 +53,7 @@ bundle_name="singbox-manager-v${version_file}.tar.gz"
 actual="$(sha256sum "dist/${bundle_name}" | awk '{print $1}')"
 pinned="$(grep -m1 '^PACKAGE_SHA256=' install.sh | grep -o '[a-f0-9]\{64\}')"
 [ -n "${pinned}" ] || fail "install.sh 未找到 PACKAGE_SHA256"
-[ "${actual}" = "${pinned}" ] || fail "install.sh 内嵌校验值(${pinned}) 与实际 bundle(${actual}) 不一致（注：Git-for-Windows/MSYS 对含 shebang 的脚本强制可执行位且 chmod 无法清除，此类主机本地构建的 lib/*.sh 恒为 0755，无法与 Linux 构建字节对齐——属宿主限制，门禁以 release 构建平台 ubuntu CI 为准）"
+[ "${actual}" = "${pinned}" ] || fail "install.sh 内嵌校验值(${pinned}) 与实际 bundle(${actual}) 不一致（注：Git-for-Windows/MSYS 对含 shebang 的脚本强制可执行位，WSL /mnt/* DrvFs 同样伪造 0777 权限且 chmod 不生效，此类主机本地构建的 lib/README 恒为 0755，无法与 Linux 构建字节对齐——属宿主限制；请在 Linux 原生文件系统或 ubuntu CI 构建）"
 
 # checksums.txt 必须是 "hash␣␣文件名" 归一化格式（无 * 二进制标记）
 expected_line="${actual}  ${bundle_name}"
