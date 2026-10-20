@@ -9,8 +9,21 @@ main() {
   case "${action}" in
   "")
     require_root
-    # 菜单内任何非零返回（如 stdin EOF）都以干净状态退出，不触发 ERR trap
-    main_menu || exit 0
+    ensure_menu_tty
+    # 菜单内任何非零返回（如 stdin EOF）都以干净状态退出，不触发 ERR trap；
+    # 但初始化/终端异常要让用户看见原因，而不是静默回到 shell。
+    if ! main_menu; then
+      print_err "菜单启动失败（请检查 /usr/local/etc/singbox-manager 权限与磁盘空间）。"
+      exit 1
+    fi
+    ;;
+  menu)
+    require_root
+    ensure_menu_tty
+    if ! main_menu; then
+      print_err "菜单启动失败（请检查 /usr/local/etc/singbox-manager 权限与磁盘空间）。"
+      exit 1
+    fi
     ;;
   rep | ins)
     require_root

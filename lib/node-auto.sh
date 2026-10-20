@@ -410,6 +410,12 @@ auto_install() {
   fi
 
   ensure_singbox_ready
+  # 已有安装时 ensure_singbox_ready 不会重跑 install_core；每次 rep/ins 都补应用一次
+  # 网络调优，保证升级到固定 BBR+fq 参数后无需手动进菜单。刚走完 install_core
+  # 的本轮已应用过，避免重复打印/重复写 sysctl。
+  if [ -z "${_NET_TUNE_APPLIED:-}" ]; then
+    apply_network_tune || true
+  fi
   acquire_lock
 
   # 破坏性操作前先快照；rep 失败时据此恢复
@@ -555,6 +561,7 @@ auto_install() {
   _AUTO_ROLLBACK_DIR=""
   # 隧道启动失败（如临时域名等待超时）不应判定整次安装失败
   restart_all_argo_nodes || print_warn "部分 Argo 隧道启动失败，稍后可用 sbm list 重查域名。"
+  cleanup_unused_cloudflared || true
   sanitize_permissions
   release_lock
 

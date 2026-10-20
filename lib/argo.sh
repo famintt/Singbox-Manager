@@ -3,6 +3,37 @@ set -eEuo pipefail
 
 umask 077
 
+# 是否需要 cloudflared：当前环境显式启用 Argo，或已有 vless-argo 节点。
+# 只有这两种情况才安装/保留 cloudflared——纯 Reality/WS/TUIC/HY2/SOCKS5 部署
+# 不应白占 40MB+ 磁盘（旧版无条件安装的根因）。
+argo_nodes_exist() {
+  [ -f "${NODES_FILE}" ] || return 1
+  jq -e 'to_entries | any(.value.protocol == "vless-argo")' "${NODES_FILE}" >/dev/null 2>&1
+}
+
+argo_required() {
+  if command -v auto_argo_requested >/dev/null 2>&1 && auto_argo_requested; then
+    return 0
+  fi
+  argo_nodes_exist
+}
+
+# 无 Argo 节点时回收 cloudflared 二进制；仍有运行中的隧道进程则保留到进程退出，
+# 避免删除正在使用的可执行文件后 systemd/pid 记录混乱。
+cleanup_unused_cloudflared() {
+  [ -x "${CLOUDFLARED_BIN}" ] || return 0
+  if argo_required; then
+    return 0
+  fi
+  if command_exists pgrep && pgrep -f "${CLOUDFLARED_BIN} tunnel" >/dev/null 2>&1; then
+    print_warn "检测到仍在运行的 cloudflared 进程，暂不回收二进制。"
+    return 0
+  fi
+  if rm -f "${CLOUDFLARED_BIN}"; then
+    print_info "未启用 Argo，已移除 cloudflared（约 40MB 磁盘）；需要时会在添加 Argo 节点时自动安装。"
+  fi
+}
+
 parse_trycloudflare_domain() {
   local log_file="$1"
   grep -aoE '[a-z0-9-]+\.trycloudflare\.com' "$log_file" 2>/dev/null | tail -n 1
@@ -182,7 +213,7 @@ argo_edge_ip_version() {
 # nc 不支持族参数）；getent 无族参数（部分 busybox）时以 curl 双保险回退。
 probe_edge_family() {
   local fam="$1"
-  local ip nflag
+  local ip
   # getent ahostsv4/ahostsv6 返回"族内全部地址 STREAM/PROTO"行，取首个地址
   ip="$(getent "ahostsv${fam}" region1.v2.argotunnel.com 2>/dev/null | awk 'NR==1{print $1}' || true)"
   if [ -n "${ip}" ]; then
@@ -216,57 +247,57 @@ cloudflared_latest_release_json() {
   printf '%s' "${json}"
 }
 
-cloudflared_latest_version() {
-  local json tag jsdelivr_json gtag
-  local cf_tmp gh_file js_file
-  # 首选 GitHub API（含 digest 数据）；不可用时回退 jsdelivr 镜像索引（仅版本号）。
-  # GitHub 与 jsdelivr 并发后台（A2），先到先得，避免串行回退的额外等待；
-  # 都失败才算失败。
+# 一次拿到最新版本与目标资产 digest（可能为空）：GitHub API 优先，jsdelivr 仅能提供版本号。
+# 输出 "版本 digest"，digest 不可得时只输出 "版本 "（尾随空格）——调用方不得把
+# 其他版本的固定 digest 套到最新版上校验。
+cloudflared_latest_info() {
+  local json version digest jsdelivr_json tag
   if [ -n "${CLOUDFLARED_LATEST_CACHE}" ]; then
     json="${CLOUDFLARED_LATEST_CACHE}"
   else
-    cf_tmp="$(mktemp -d "${BASE_DIR}/.cfver.XXXXXX" 2>/dev/null || true)"
-    [ -n "${cf_tmp}" ] || cf_tmp="$(mktemp -d 2>/dev/null || true)"
-    [ -n "${cf_tmp}" ] || cf_tmp="${TMPDIR:-/tmp}/cfver.$$"
-    mkdir -p "${cf_tmp}"
-    gh_file="${cf_tmp}/gh"
-    js_file="${cf_tmp}/js"
-    (curl -fsSL --retry 3 --retry-delay 2 --max-time 30 -H "Accept: application/vnd.github+json" \
-      "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null || true) >"${gh_file}" &
-    (curl -fsSL --retry 2 --max-time 20 "https://data.jsdelivr.com/v1/package/gh/cloudflare/cloudflared" 2>/dev/null || true) >"${js_file}" &
-    wait || true
-    json="$(tr -d '\r\n' <"${gh_file}" 2>/dev/null || true)"
-    jsdelivr_json="$(tr -d '\r\n' <"${js_file}" 2>/dev/null || true)"
-    rm -rf "${cf_tmp}"
-    [ -n "${json}" ] && CLOUDFLARED_LATEST_CACHE="${json}"
+    json="$(cloudflared_latest_release_json 2>/dev/null || true)"
   fi
-  gtag="$(printf '%s' "${json}" | jq -r '.tag_name // empty' 2>/dev/null || true)"
-  if [ -n "${gtag}" ]; then
-    printf '%s' "${gtag}"
-    return 0
-  fi
-  if [ -n "${jsdelivr_json}" ]; then
-    tag="$(printf '%s' "${jsdelivr_json}" | jq -r '.versions[]? | select(type == "string" and test("^[0-9]{4}\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null | head -n 1 || true)"
-    if [ -n "${tag}" ]; then
-      printf '%s' "${tag}"
+  if [ -n "${json}" ]; then
+    version="$(printf '%s' "${json}" | jq -r '.tag_name // empty' 2>/dev/null || true)"
+    if [ -n "${version}" ]; then
+      digest="$(printf '%s' "${json}" | jq -r --arg name "${1:-}" \
+        '.assets[]? | select(.name == $name) | .digest // empty' 2>/dev/null | sed 's/^sha256://' || true)"
+      printf '%s %s' "${version}" "${digest}"
       return 0
     fi
+  fi
+  # GitHub API 不可达：jsdelivr 只能给版本，digest 留空由安装器决定回退/降级
+  jsdelivr_json="$(curl -fsSL --retry 1 --max-time 15 "https://data.jsdelivr.com/v1/package/gh/cloudflare/cloudflared" 2>/dev/null || true)"
+  tag="$(printf '%s' "${jsdelivr_json}" | jq -r '.versions[]? | select(type == "string" and test("^[0-9]{4}\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null | head -n 1 || true)"
+  if [ -n "${tag}" ]; then
+    printf '%s ' "${tag}"
+    return 0
   fi
   return 1
 }
 
+cloudflared_latest_version() {
+  local info
+  info="$(cloudflared_latest_info "${1:-}" 2>/dev/null || true)"
+  [ -n "${info}" ] || return 1
+  printf '%s' "${info%% *}"
+}
+
 cloudflared_latest_digest() {
-  local asset="$1"
-  local json digest
-  json="$(cloudflared_latest_release_json 2>/dev/null || true)"
-  [ -n "${json}" ] || return 1
-  digest="$(printf '%s' "${json}" | jq -r --arg name "${asset}" '.assets[] | select(.name == $name) | .digest // empty' 2>/dev/null | sed 's/^sha256://')"
+  local asset="$1" info digest
+  info="$(cloudflared_latest_info "${asset}" 2>/dev/null || true)"
+  [ -n "${info}" ] || return 1
+  digest="${info#* }"
   [ -n "${digest}" ] || return 1
   printf '%s' "${digest}"
 }
 
 cloudflared_installed_version() {
   local out
+  if [ ! -x "${CLOUDFLARED_BIN}" ]; then
+    printf '未安装（仅 Argo 节点需要）'
+    return 0
+  fi
   out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
   printf '%s' "${out#cloudflared version }"
 }
@@ -309,7 +340,7 @@ start_argo_node() {
     # token 经环境变量传入，避免明文出现在进程命令行（ps 可见）
     # --protocol http2：压掉 QUIC 内存尖峰（30-50MB → 25-40MB），小内存机更稳
     TUNNEL_TOKEN="${token}" nohup "${CLOUDFLARED_BIN}" tunnel --no-autoupdate --protocol http2 --edge-ip-version "${edge_ip}" run \
-      >>"${log_file}" 2>&1 &
+      >>"${log_file}" 2>&1 </dev/null &
     write_pid_file "${pid_file}" "$!"
     # L13：token 模式下 cloudflared 全程静默（无 trycloudflare 域名可展示），
     # 对 endpoint_domain:443 快速探测一次给安装者即时反馈；刚启动时公网解析未就绪
@@ -323,7 +354,7 @@ start_argo_node() {
   fi
 
   nohup "${CLOUDFLARED_BIN}" tunnel --no-autoupdate --protocol http2 --edge-ip-version "${edge_ip}" --url "http://127.0.0.1:${port}" \
-    >>"${log_file}" 2>&1 &
+    >>"${log_file}" 2>&1 </dev/null &
   local _pid=$!
   write_pid_file "${pid_file}" "${_pid}"
 

@@ -58,9 +58,9 @@ start_non_systemd_singbox() {
     env_prefix+=(GOGC="off")
   fi
   if [ "${#env_prefix[@]}" -gt 0 ]; then
-    nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 &
+    nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 </dev/null &
   else
-    nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 &
+    nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 </dev/null &
   fi
   write_pid_file "${PID_FILE}" "$!"
 }
@@ -205,7 +205,7 @@ start_temp_tunnel() {
   edge_ip="$(argo_edge_ip_version)"
   # --protocol http2：压掉 QUIC 内存尖峰；追加模式写入（O_APPEND）避免轮转后稀疏文件
   nohup "${CLOUDFLARED_BIN}" tunnel --no-autoupdate --protocol http2 --edge-ip-version "${edge_ip}" --url "http://127.0.0.1:${local_port}" \
-    >>"${log_file}" 2>&1 &
+    >>"${log_file}" 2>&1 </dev/null &
   tmp_pid=$!
   write_pid_file "${pid_file}" "${tmp_pid}"
 
@@ -254,7 +254,7 @@ start_token_tunnel() {
   edge_ip="$(argo_edge_ip_version)"
   # token 经环境变量传入，避免明文出现在进程命令行（ps 可见）
   TUNNEL_TOKEN="${token}" nohup "${CLOUDFLARED_BIN}" tunnel --no-autoupdate --protocol http2 --edge-ip-version "${edge_ip}" run \
-    >>"${log_file}" 2>&1 &
+    >>"${log_file}" 2>&1 </dev/null &
   write_pid_file "${pid_file}" "$!"
 }
 
@@ -373,6 +373,7 @@ fi
 ensure_log_rotation
 reconcile_state || true
 ensure_singbox
+reapply_net_tune_qdisc || true
 ensure_argo_nodes
 write_metrics_line
 sanitize_permissions

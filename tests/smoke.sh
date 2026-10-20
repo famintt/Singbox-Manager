@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016
+# 测试内的 net_tune_* 小写变量由被测函数经 env_var 间接消费，shellcheck 不可见。
+# shellcheck disable=SC2016,SC2034,SC2153
 set -eEuo pipefail
 
 # 函数级冒烟测试：source sb.sh（SBM_TEST_MODE=1 阻止入口执行），
@@ -53,6 +54,7 @@ esac
 export BASE_DIR="${TEST_ROOT}/etc"
 export LIB_DIR="${TEST_ROOT}/lib"
 export INSTALL_BIN="${TEST_ROOT}/sbm"
+export CLOUDFLARED_BIN="${TEST_ROOT}/bin/cloudflared"
 export PUBLIC_IP_CACHE="203.0.113.10"
 export SBM_TEST_MODE=1
 # MSYS 下禁用参数路径转换：沙箱路径已是 C:/ 风格无需转换，
@@ -79,8 +81,7 @@ source "${ROOT_DIR}/sb.sh"
 # node-auto : auto_add_* 记录字段 / 环境变量自动安装
 # node-cmd  : CLI 用法输出 / list / sub / 清理
 # argo      : vless_argo 链接与临时域名（网络依赖场景显式跳过）
-# tune      : GOGC / 智能 buffer 档位 / net_tune 开关
-# speedtest : 测速下载地址解析（不实际下载）
+# tune      : GOGC / net_tune 开关 / 固定 BBR+fq 参数（无测速）
 # service   : PID→二进制身份校验 / GOMEMLIMIT 计算 / 进程托管断言（按环境跳过）
 # install   : 端到端安装编排（SINGBOX/CLOUDFLARED 二进制 stub）
 # menu/cli  : main 命令分发（SBM_TEST_MODE 下不直接执行，由各命令函数覆盖）
@@ -144,6 +145,19 @@ assert_eq "node_value 读取协议" "vless-reality" "$(node_value n1 protocol)"
 assert_eq "secret_value 读取 uuid" "uuid-1111" "$(secret_value n1 uuid)"
 json_set_field "${NODES_FILE}" "n1" "endpoint_domain" "demo.example.com"
 assert_eq "json_set_field 写入字段" "demo.example.com" "$(node_value n1 endpoint_domain)"
+
+# --- Argo 按需安装判定（cloudflared 只在有 Argo 时安装） ---
+assert_eval_false "argo_nodes_exist 无 Argo 节点" 'argo_nodes_exist'
+json_set_record "${NODES_FILE}" "nargo-check" '{"protocol":"vless-argo","name":"A","port":8001,"argo_mode":"temp"}'
+assert_eval_true "argo_nodes_exist 检出 vless-argo" 'argo_nodes_exist'
+json_delete_record "${NODES_FILE}" "nargo-check"
+assert_eval_true "argo_required 环境变量 argo=vlpt" 'argo=vlpt; argo_required'
+assert_eval_false "argo_required 无 Argo 环境/节点" 'unset argo; argo_required'
+mkdir -p "$(dirname "${CLOUDFLARED_BIN}")"
+printf '#!/bin/sh\n' >"${CLOUDFLARED_BIN}"
+chmod 0755 "${CLOUDFLARED_BIN}"
+assert_eval_true "无 Argo 时回收 cloudflared" 'unset argo; cleanup_unused_cloudflared'
+assert_eval_false "cloudflared 已被移除" '[ -e "${CLOUDFLARED_BIN}" ]'
 
 # --- node_meta 单次 jq 批量字段（性能优化：nodes+secrets 合并取 25 字段） ---
 assert_eq "node_meta 协议" "vless-reality" "$(node_meta n1 | sed -n '1p')"
@@ -328,6 +342,12 @@ assert_eval_true "anytls 自签 ext 不泄漏到全局" 'unset ext; build_share_
 
 # --- fp 局部变量隔离（Bug #5）：hy2 自签时 fp 不得泄漏到全局 ---
 assert_eval_true "hy2 fp 不泄漏到全局" 'unset fp; build_share_link n2b >/dev/null; [ -z "${fp:-}" ]'
+
+# --- sbm list 输出：名称与链接分行，链接顶格，便于整行复制 ---
+_list_out="$(print_node_list 2>/dev/null || true)"
+assert_eval_true "list 链接单独顶格一行" 'printf "%s\n" "${_list_out}" | grep -q "^vless://"'
+assert_eval_false "list 不再使用 链接: 同行前缀" 'printf "%s\n" "${_list_out}" | grep -q "链接: "'
+assert_eval_true "list 名称行保留序号/协议/端口" 'printf "%s\n" "${_list_out}" | grep -q "^1\..* | .* | 端口: "'
 
 # --- PID 文件严格校验（审查 F-03） ---
 printf 'abc\n' >"${RUNTIME_DIR}/bad.pid"
@@ -642,66 +662,57 @@ else
   printf '[提示] 无 python3，跳过 P3 监听探活断言\n' >&2
 fi
 
-# P5：GOGC 开关 / 内存上限解析 / 网络调优开关 / 智能 buffer 档位
+# P5：GOGC 开关 / 网络调优固定参数（对齐 jyucoeng bbr.sh，无测速环节）
 assert_eval_false "go_gc 默认不启用" 'go_gc_requested'
 assert_eval_true "go_gc=off 启用" '( go_gc=off; go_gc_requested )'
 assert_eval_true "net_tune 默认启用" 'net_tune_requested'
 assert_eval_false "net_tune=0 关闭" '( net_tune=0; net_tune_requested )'
 assert_eval_true "net_tune=1 启用" '( net_tune=1; net_tune_requested )'
-assert_eval_true "TCP buffer 内存上限为 16/32/64 之一" 'case $(get_tcp_buffer_cap_mb) in 16|32|64) true;; *) false;; esac'
-assert_eq "asia 低带宽 buffer=8" "8" "$(calculate_net_tune_buffer_mb 100 asia)"
-assert_eq "asia 1G buffer=16" "16" "$(calculate_net_tune_buffer_mb 1000 asia)"
-assert_eq "asia 2G buffer=24" "24" "$(calculate_net_tune_buffer_mb 2000 asia)"
-assert_eq "asia 5G buffer=28" "28" "$(calculate_net_tune_buffer_mb 5000 asia)"
-assert_eq "asia 千兆以上 buffer=32" "32" "$(calculate_net_tune_buffer_mb 10000 asia)"
-assert_eq "asia 下限边界 999Mbps" "12" "$(calculate_net_tune_buffer_mb 999 asia)"
-assert_eq "overseas 低带宽 buffer=16" "16" "$(calculate_net_tune_buffer_mb 300 overseas)"
-assert_eq "overseas 1G buffer=64" "64" "$(calculate_net_tune_buffer_mb 1000 overseas)"
-assert_eq "overseas 下限边界 999Mbps" "48" "$(calculate_net_tune_buffer_mb 999 overseas)"
-assert_eq "算档位 空带宽回退 1000Mbps" "16" "$(calculate_net_tune_buffer_mb "" asia)"
-assert_eval_true "buffer 受内存上限约束" '( B=$(calculate_net_tune_buffer_mb 10000 overseas); [ "$B" -le "$(get_tcp_buffer_cap_mb)" ] )'
-mkdir -p "${TEST_ROOT}/speedtest"
-cat >"${TEST_ROOT}/speedtest/speedtest" <<'EOF'
-#!/usr/bin/env bash
-# v1.5.6：支持 -j/--output-type=json 的版本输出结构化 JSON，否则回退人类文本
-case " $* " in
-*" --output-type=json "*)
-  printf '%s\n' '{"type":"result","ping":{"jitter":1.5,"latency":12.34,"low":11,"high":13},"download":{"bandwidth":812340000,"bytes":101542500,"elapsed":1000},"upload":{"bandwidth":300780000,"bytes":37597500,"elapsed":1000}}'
-  ;;
-*)
-  printf '%s\n' "   Speedtest by Ookla 1.2.0"
-  printf '%s\n' "Download:   812.34 Mbit/s"
-  printf '%s\n' "Upload:   300.78 Mbit/s"
-  printf '%s\n' "Latency:    12.34 ms"
-  ;;
-esac
-EOF
-cat >"${TEST_ROOT}/speedtest/speedtest-text" <<'EOF'
-#!/usr/bin/env bash
-# 老版本/无 JSON 输出：忽略 --output-type 参数，仅输出人类文本（验证文本回退解析）
-printf '%s\n' "   Speedtest by Ookla 1.1.0"
-printf '%s\n' "Download:   512.10 Mbit/s"
-printf '%s\n' "Upload:   200.50 Mbit/s"
-printf '%s\n' "Latency:    21.34 ms"
-EOF
-(
-  cd "${TEST_ROOT}/speedtest"
-  chmod +x speedtest speedtest-text
-)
-# 9.1：JSON 输出优先解析（bandwidth bit/s ÷ 1e6 = Mbps；latency ms 取整）
-assert_eq "Ookla 测速输出解析 Upload" "300" "$(run_speedtest "${TEST_ROOT}/speedtest/speedtest")"
-assert_eq "Ookla 测速输出解析 带宽+延迟" "300 12" "$(run_speedtest_metrics "${TEST_ROOT}/speedtest/speedtest")"
-# 9.1：无 JSON 输出的老版本走人类文本回退
-assert_eq "Ookla 无JSON 回退文本 Upload" "200" "$(run_speedtest "${TEST_ROOT}/speedtest/speedtest-text")"
-assert_eq "Ookla 无JSON 回退文本 带宽+延迟" "200 21" "$(run_speedtest_metrics "${TEST_ROOT}/speedtest/speedtest-text")"
-assert_eval_true "Ookla 官方 speedtest 识别" 'ls -la "${TEST_ROOT}/speedtest/speedtest" >/dev/null'
-
-# v1.2.3：net_tune 交互确认在非交互环境原样返回（保在线脚本可无人值守）
-assert_eq "确认环节 非交互原样返回" "300 12" "$(NET_TUNE_SKIP_CONFIRM=1 net_tune_confirm_measurement 300 12 asia)"
-assert_eval_true "确认环节 stdin非TTY 原样返回" 'echo "" | net_tune_confirm_measurement 500 20 asia | grep -q "^500 20"'
-assert_eq "延迟推断档位 <150ms→asia" "asia" "$(infer_net_tune_region 80)"
-assert_eq "延迟推断档位 >=150ms→overseas" "overseas" "$(infer_net_tune_region 200)"
-assert_eq "延迟推断档位 空→asia" "asia" "$(infer_net_tune_region "")"
+assert_eq "fq quantum 默认 18028" "18028" "$(
+  unset net_tune_fq_quantum
+  net_tune_values
+  printf '%s' "${NET_TUNE_FQ_QUANTUM}"
+)"
+assert_eq "fq initial_quantum 默认 90140" "90140" "$(
+  unset net_tune_fq_initial_quantum
+  net_tune_values
+  printf '%s' "${NET_TUNE_FQ_INITIAL_QUANTUM}"
+)"
+assert_eq "tcp_rmem 上限默认 32MB" "33554432" "$(
+  unset net_tune_tcp_rmem_max
+  net_tune_values
+  printf '%s' "${NET_TUNE_TCP_RMEM_MAX}"
+)"
+assert_eq "tcp_wmem 上限默认 32MB" "33554432" "$(
+  unset net_tune_tcp_wmem_max
+  net_tune_values
+  printf '%s' "${NET_TUNE_TCP_WMEM_MAX}"
+)"
+assert_eq "tcp_limit_output 默认 4MB" "4194304" "$(
+  unset net_tune_tcp_limit_output_bytes
+  net_tune_values
+  printf '%s' "${NET_TUNE_TCP_LIMIT_OUTPUT_BYTES}"
+)"
+assert_eq "fq quantum 可覆写" "20000" "$(
+  net_tune_fq_quantum=20000
+  net_tune_values
+  printf '%s' "${NET_TUNE_FQ_QUANTUM}"
+)"
+assert_eq "fq quantum 非法值回退默认" "18028" "$(
+  net_tune_fq_quantum=abc
+  net_tune_values
+  printf '%s' "${NET_TUNE_FQ_QUANTUM}"
+)"
+assert_eq "net_tune_mtu 合法值" "1492" "$(
+  net_tune_mtu=1492
+  printf '%s' "$(net_tune_mtu)"
+)"
+assert_eq "net_tune_mtu 非法值不设置" "" "$(
+  net_tune_mtu=80
+  printf '%s' "$(net_tune_mtu)"
+)"
+assert_eval_true "net_tune 测试模式跳过真实 sysctl/tc" 'apply_network_tune'
+assert_eval_true "watchdog fq 补齐在测试模式无副作用" 'reapply_net_tune_qdisc'
 
 # --- 端到端前置：清空状态 ---
 wipe_records
@@ -738,7 +749,7 @@ export name=HK uuid=11111111-2222-3333-4444-555555555555 passwd=testpw
 export cdn_host=cdn.example.com ws_host=ws.example.com ws_path=/wspath
 export vl_sni=www.apple.com tu_sni=tu.example.com any_sni=any.example.com hy_sni=hy.example.com
 export up_mbps=100 down_mbps=300 socks5_username=u1 socks5_password=p1
-export NET_TUNE_SKIP_SPEEDTEST=1 NET_TUNE_SKIP_CONFIRM=1
+export net_tune=1
 
 assert_eval_true "一键安装 6 协议成功" '( auto_install ins )'
 assert_eq "一键安装写入 6 个节点" "6" "$(jq length "${NODES_FILE}")"

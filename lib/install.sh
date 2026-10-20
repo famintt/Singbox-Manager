@@ -14,10 +14,18 @@ detect_arch() {
 }
 
 pkg_install() {
+  if [ "$#" -eq 0 ]; then
+    fatal "未解析出需要安装的依赖包。"
+  fi
   if command_exists apt-get; then
     export DEBIAN_FRONTEND=noninteractive
-    apt-get update -y
-    apt-get install -y "$@"
+    # 单个第三方源损坏不应阻断整个安装：update 失败仅告警，最终由
+    # verify_runtime_prereqs 校验真正缺失的命令。
+    apt-get update -y >/dev/null 2>&1 || print_warn "apt-get update 失败，继续尝试安装依赖。"
+    apt-get install -y "$@" || {
+      apt-get update -y >/dev/null 2>&1 || true
+      apt-get install -y "$@"
+    }
   elif command_exists dnf; then
     dnf install -y "$@"
   elif command_exists yum; then
@@ -113,67 +121,93 @@ sync_project_assets_from_source() {
 
   init_storage
   install -d -m 700 "${LIB_DIR}" "${BASE_DIR}"
-  install -m 0755 "${SOURCE_ROOT}/sb.sh" "${INSTALL_BIN}"
+  # 原子替换入口：源码目录直接执行时，sync 会覆盖正在运行的 sbm 自身
+  install_atomic "${SOURCE_ROOT}/sb.sh" "${INSTALL_BIN}" 0755
   for lib_file in "${SOURCE_ROOT}"/lib/*.sh; do
-    install -m 0644 "$lib_file" "${LIB_DIR}/$(basename "$lib_file")"
+    install_atomic "$lib_file" "${LIB_DIR}/$(basename "$lib_file")" 0644
   done
-  install -m 0644 "${SOURCE_ROOT}/metadata/upstream.env" "${UPSTREAM_ENV}"
-  install -m 0755 "${SOURCE_ROOT}/scripts/watchdog.sh" "${WATCHDOG_TARGET}"
+  install_atomic "${SOURCE_ROOT}/metadata/upstream.env" "${UPSTREAM_ENV}" 0644
+  install_atomic "${SOURCE_ROOT}/scripts/watchdog.sh" "${WATCHDOG_TARGET}" 0755
   sanitize_permissions
 }
 
 install_release_bundle() {
   local tag="$1"
-  local bundle_url checksums_url bundle_name tmpdir bundle_file checksums_file expected root_dir
+  local bundle_url checksums_url install_url bundle_name tmpdir bundle_file checksums_file installer_file expected root_dir
 
   tmpdir="$(mktemp -d)"
   bundle_name="singbox-manager-${tag}.tar.gz"
   bundle_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${tag}/${bundle_name}"
   checksums_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${tag}/checksums.txt"
+  install_url="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${tag}/install.sh"
   bundle_file="${tmpdir}/${bundle_name}"
   checksums_file="${tmpdir}/checksums.txt"
+  installer_file="${tmpdir}/install.sh"
 
-  download_file "${checksums_url}" "${checksums_file}" || {
+  if ! download_file "${checksums_url}" "${checksums_file}"; then
+    # 兼容历史 Release 未上传 checksums.txt 的情况：回退从同 tag 的 install.sh
+    # 读取 PACKAGE_SHA256（发布包摘要始终内嵌在安装器里），避免 sbm update 永久 404。
+    print_warn "checksums.txt 不可用，尝试从 install.sh 读取发布包校验值。"
+    if ! download_file "${install_url}" "${installer_file}"; then
+      rm -rf "${tmpdir}"
+      print_err "下载 checksums.txt / install.sh 均失败，无法更新。"
+      return 1
+    fi
+    expected="$(grep -m1 '^PACKAGE_SHA256=' "${installer_file}" 2>/dev/null | grep -o '[a-f0-9]\{64\}' || true)"
+  else
+    # 兼容 GNU sha256sum 二进制模式输出（文件名带 * 前缀）与 CRLF
+    expected="$(awk -v file="${bundle_name}" '{ sub(/\r$/, "", $2); sub(/^\*/, "", $2); if ($2 == file) print $1 }' "${checksums_file}")"
+  fi
+  if ! download_file "${bundle_url}" "${bundle_file}"; then
     rm -rf "${tmpdir}"
-    fatal "下载 checksums.txt 失败。"
-  }
-  download_file "${bundle_url}" "${bundle_file}" || {
+    print_err "下载 ${bundle_name} 失败。"
+    return 1
+  fi
+  if [ -z "${expected}" ]; then
     rm -rf "${tmpdir}"
-    fatal "下载 ${bundle_name} 失败。"
-  }
-
-  # 兼容 GNU sha256sum 二进制模式输出（文件名带 * 前缀）与 CRLF
-  expected="$(awk -v file="${bundle_name}" '{ sub(/\r$/, "", $2); sub(/^\*/, "", $2); if ($2 == file) print $1 }' "${checksums_file}")"
-  [ -n "${expected}" ] || fatal "未找到 ${bundle_name} 的校验值。"
-  verify_sha256 "${bundle_file}" "${expected}"
+    print_err "未找到 ${bundle_name} 的校验值，已取消更新。"
+    return 1
+  fi
+  if ! sha256_matches "${bundle_file}" "${expected}"; then
+    rm -rf "${tmpdir}"
+    print_err "发布包 SHA256 校验失败，已取消更新。"
+    return 1
+  fi
 
   tar -xzf "${bundle_file}" -C "${tmpdir}"
   root_dir="$(find "${tmpdir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  [ -n "${root_dir}" ] || {
+  if [ -z "${root_dir}" ]; then
     rm -rf "${tmpdir}"
-    fatal "发布包结构异常：未找到根目录。"
-  }
+    print_err "发布包结构异常：未找到根目录。"
+    return 1
+  fi
 
   # 安装前先校验候选脚本，避免中断/半写入造成新旧版本混装
   if ! bash -n "${root_dir}/sb.sh" || ! bash -n "${root_dir}/scripts/watchdog.sh"; then
     rm -rf "${tmpdir}"
-    fatal "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
+    print_err "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
+    return 1
   fi
   for lib_file in "${root_dir}"/lib/*.sh; do
     if ! bash -n "$lib_file"; then
       rm -rf "${tmpdir}"
-      fatal "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
+      print_err "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
+      return 1
     fi
   done
 
   install -d -m 700 "${LIB_DIR}" "${BASE_DIR}"
-  # 先装共享库与 watchdog，最后装入口 sbm，保证入口加载到配套实现
+  # 先装共享库与 watchdog，最后原子替换入口 sbm，保证入口加载到配套实现，
+  # 且更新期间正在运行的菜单不会读到被截断的脚本。
   for lib_file in "${root_dir}"/lib/*.sh; do
-    install -m 0644 "$lib_file" "${LIB_DIR}/$(basename "$lib_file")"
+    install_atomic "$lib_file" "${LIB_DIR}/$(basename "$lib_file")" 0644 || {
+      print_err "写入 $(basename "$lib_file") 失败。"
+      return 1
+    }
   done
-  install -m 0644 "${root_dir}/metadata/upstream.env" "${UPSTREAM_ENV}"
-  install -m 0755 "${root_dir}/scripts/watchdog.sh" "${WATCHDOG_TARGET}"
-  install -m 0755 "${root_dir}/sb.sh" "${INSTALL_BIN}"
+  install_atomic "${root_dir}/metadata/upstream.env" "${UPSTREAM_ENV}" 0644 || return 1
+  install_atomic "${root_dir}/scripts/watchdog.sh" "${WATCHDOG_TARGET}" 0755 || return 1
+  install_atomic "${root_dir}/sb.sh" "${INSTALL_BIN}" 0755 || return 1
   sanitize_permissions
   rm -rf "${tmpdir}"
 }
@@ -209,90 +243,115 @@ install_singbox_core() {
   print_ok "sing-box 已安装到 ${SINGBOX_BIN}"
 }
 
-install_cloudflared_bin() {
-  local arch asset tmpfile expected version
-  local verify_mode
-  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
-  asset="${CLOUDFLARED_ASSET[$arch]:-}"
-  [ -n "${asset}" ] || fatal "未配置 ${arch} 对应的 cloudflared 安装包。"
+cloudflared_runtime_version_ok() {
+  local file="$1"
+  local expected="$2"
+  local actual
+  chmod 0755 "${file}" 2>/dev/null || return 1
+  actual="$("${file}" version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  [ "${actual}" = "${expected}" ]
+}
 
-  # 校验模式：sha256=官方 digest 完整校验；runtime=digest 不可得时降级为
-  # "来源仍为官方 Release + 下载后实测版本一致 + 可执行校验"；固定版本表始终完整校验
-  #
-  # 供应链安全（对齐 sing-box 的强校验模型）：除非用户显式开启 runtime 校验
-  # 降级（CLOUDFLARED_ALLOW_RUNTIME_VERIFY=1），否则在拿不到可信 digest 时
-  # **fail-closed 拒绝安装**——运行时可执行 + 自报版本一致不能证明二进制内容
-  # 来自 Cloudflare/官方源（镜像源被污染时仍可通过）。
-  verify_mode="sha256"
-  version="${CLOUDFLARED_VERSION:-}"
-  expected="${CLOUDFLARED_SHA256[$arch]:-}"
-  if [ "${CLOUDFLARED_LATEST:-false}" = "true" ]; then
-    # 第一层：GitHub API（版本+digest）
-    if version="$(cloudflared_latest_version)" && expected="$(cloudflared_latest_digest "${asset}")"; then
-      print_info "cloudflared 官方最新版本：${version}"
-    else
-      # 第二层：版本经 jsdelivr/固定表确定。默认 fail-closed：
-      # 仅当解析出的版本恰好等于固定回退版本（可完整 SHA256 校验）时才继续。
-      expected=""
-      if [ -z "${version}" ]; then
-        version="${CLOUDFLARED_FALLBACK_VERSION:-}"
-      fi
-      [ -n "${version}" ] || fatal "无法获取 cloudflared 最新版本，且未配置回退版本，拒绝继续安装。"
-      if [ -n "${CLOUDFLARED_SHA256[$arch]:-}" ] && [ "${version}" = "${CLOUDFLARED_FALLBACK_VERSION:-}" ]; then
-        # 版本与固定回退版本一致时仍可用固定 digest 完整校验
-        expected="${CLOUDFLARED_SHA256[$arch]}"
-        verify_mode="sha256"
-        print_warn "GitHub API 不可用，回退固定版本 cloudflared ${version}（完整 SHA256 校验）。"
-      elif [ "${CLOUDFLARED_ALLOW_RUNTIME_VERIFY:-0}" = "1" ]; then
-        # 显式允许 runtime 降级（默认关闭）：仅当解析版本恰好等于固定回退版本、且固定表
-        # 有该版本 digest 时才可走完整校验；否则**直接**降级 runtime 模式 ——
-        # 绝不用"固定回退版本的 digest"去校验其他版本文件（M2 旧逻辑误用 digest 必失败）。
-        if [ "${version}" = "${CLOUDFLARED_FALLBACK_VERSION:-}" ] && [ -n "${CLOUDFLARED_SHA256[$arch]:-}" ]; then
-          expected="${CLOUDFLARED_SHA256[$arch]}"
-          verify_mode="sha256"
-          print_warn "GitHub API 不可用，已用固定版本表 digest 完整校验 cloudflared ${version}。"
-        else
-          verify_mode="runtime"
-          print_warn "无法获取 cloudflared ${version} 的官方 digest，已按显式配置降级为运行时版本校验（来源仍为官方 Release）。"
-        fi
-      else
-        rm -f "${tmpfile:-}"
-        fatal "无法获取 cloudflared ${version} 的可信 SHA256 digest，拒绝安装未校验的二进制。可设置 CLOUDFLARED_ALLOW_RUNTIME_VERIFY=1 显式接受更低校验强度。"
-      fi
-    fi
-  else
-    [ -n "${version}" ] || fatal "未配置 cloudflared 版本。"
-    [ -n "${expected}" ] || fatal "未配置 ${arch} 对应的 cloudflared 校验值，拒绝安装未校验的二进制。"
-  fi
-
-  # 官方源优先，官方源不可达时回退本仓库镜像
+# 尝试安装单个 cloudflared 版本；失败只返回 1，由调用方决定回退，绝不中途退出。
+install_cloudflared_candidate() {
+  local version="$1"
+  local expected="$2"
+  local verify_mode="$3"
+  local asset="$4"
+  local tmpfile
   local -a urls=()
+
   urls+=("https://github.com/cloudflare/cloudflared/releases/download/${version}/${asset}")
   [ -n "${CLOUDFLARED_MIRROR_BASE:-}" ] && urls+=("${CLOUDFLARED_MIRROR_BASE}/${asset}")
 
-  tmpfile="$(mktemp)"
-  print_info "正在安装 cloudflared ${version} (${arch})"
+  tmpfile="$(mktemp)" || return 1
+  print_info "正在安装 cloudflared ${version}（${asset}）"
   if ! download_file_multi "${tmpfile}" "${urls[@]}"; then
     rm -f "${tmpfile}"
-    fatal "下载 cloudflared 失败（已尝试 ${#urls[@]} 个源）。"
+    print_warn "下载 cloudflared ${version} 失败（已尝试 ${#urls[@]} 个源）。"
+    return 1
+  fi
+  if [ "${verify_mode}" = "sha256" ]; then
+    if ! sha256_matches "${tmpfile}" "${expected}"; then
+      rm -f "${tmpfile}"
+      print_warn "cloudflared ${version} SHA256 校验失败，已丢弃该文件。"
+      return 1
+    fi
+  elif ! cloudflared_runtime_version_ok "${tmpfile}" "${version}"; then
+    rm -f "${tmpfile}"
+    print_warn "cloudflared ${version} 运行时版本校验失败。"
+    return 1
+  fi
+  if ! install_atomic "${tmpfile}" "${CLOUDFLARED_BIN}" 0755; then
+    rm -f "${tmpfile}"
+    print_warn "写入 ${CLOUDFLARED_BIN} 失败。"
+    return 1
+  fi
+  rm -f "${tmpfile}"
+  if ! ensure_binary_runs "${CLOUDFLARED_BIN}" "cloudflared" version; then
+    return 1
+  fi
+  print_ok "cloudflared 已安装到 ${CLOUDFLARED_BIN}（${version}，校验：${verify_mode}）"
+  return 0
+}
+
+install_cloudflared_bin() {
+  local arch asset fallback_version fallback_expected
+  local info latest_version latest_digest runtime_mode
+  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
+  asset="${CLOUDFLARED_ASSET[$arch]:-}"
+  [ -n "${asset}" ] || fatal "未配置 ${arch} 对应的 cloudflared 安装包。"
+  fallback_version="${CLOUDFLARED_FALLBACK_VERSION:-}"
+  fallback_expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  runtime_mode="${CLOUDFLARED_ALLOW_RUNTIME_VERIFY:-0}"
+
+  # 最新版优先：能拿到 GitHub API 的版本+digest 时走完整 SHA256。
+  # 拿不到 digest 时不再 fail-closed 卡死安装，而是回退到固定版本（同样完整校验）——
+  # 这是"有时装不上"最常见的根因（API 被墙/限流/资产 digest 缺失）。
+  if [ "${CLOUDFLARED_LATEST:-false}" = "true" ]; then
+    info="$(cloudflared_latest_info "${asset}" 2>/dev/null || true)"
+    latest_version="${info%% *}"
+    if [ "${info}" = "${latest_version}" ]; then
+      latest_digest=""
+    else
+      latest_digest="${info#* }"
+    fi
+    if [ -n "${latest_version}" ] && [ -n "${latest_digest}" ]; then
+      print_info "cloudflared 官方最新版本：${latest_version}"
+      if install_cloudflared_candidate "${latest_version}" "${latest_digest}" sha256 "${asset}"; then
+        return 0
+      fi
+      print_warn "最新版 cloudflared ${latest_version} 安装失败，回退固定版本。"
+    elif [ -n "${latest_version}" ] && [ "${latest_version}" = "${fallback_version}" ] && [ -n "${fallback_expected}" ]; then
+      # 版本恰好等于固定回退版本：可用固定版本表的 digest 完整校验
+      if install_cloudflared_candidate "${latest_version}" "${fallback_expected}" sha256 "${asset}"; then
+        return 0
+      fi
+    elif [ -n "${latest_version}" ] && [ "${runtime_mode}" = "1" ]; then
+      print_warn "无法获取 cloudflared ${latest_version} 的官方 digest，按显式配置降级为运行时版本校验。"
+      if install_cloudflared_candidate "${latest_version}" "" runtime "${asset}"; then
+        return 0
+      fi
+    elif [ -n "${latest_version}" ]; then
+      print_warn "无法获取 cloudflared ${latest_version} 的可信 SHA256，回退固定版本 ${fallback_version:-（未配置）}。"
+    else
+      print_warn "无法获取 cloudflared 最新版本信息，回退固定版本 ${fallback_version:-（未配置）}。"
+    fi
   fi
 
-  if [ "${verify_mode}" = "sha256" ]; then
-    verify_sha256 "${tmpfile}" "${expected}"
-  else
-    # 运行时校验：二进制可执行且自报版本与期望一致，防损坏/HTML 错误页/错版本
-    chmod 0755 "${tmpfile}"
-    local actual_version
-    actual_version="$("${tmpfile}" version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1 || true)"
-    [ "${actual_version}" = "${version}" ] || {
-      rm -f "${tmpfile}"
-      fatal "cloudflared 运行时校验失败：期望 ${version}，实际 ${actual_version:-无法运行}。"
-    }
+  if [ "${CLOUDFLARED_LATEST:-false}" != "true" ] && [ -n "${CLOUDFLARED_VERSION:-}" ] &&
+    [ "${CLOUDFLARED_VERSION}" != "${fallback_version}" ]; then
+    fatal "固定版本模式仅支持内置回退版本 ${fallback_version:-（未配置）}，请改用 CLOUDFLARED_LATEST=true。"
   fi
-  install -m 0755 "${tmpfile}" "${CLOUDFLARED_BIN}"
-  ensure_binary_runs "${CLOUDFLARED_BIN}" "cloudflared" version
-  rm -f "${tmpfile}"
-  print_ok "cloudflared 已安装到 ${CLOUDFLARED_BIN}（${version}，校验：${verify_mode}）"
+
+  # 固定版本兜底（官方 → 本仓库镜像），摘要来自版本表，安全强度不降级。
+  if [ -n "${fallback_version}" ] && [ -n "${fallback_expected}" ]; then
+    if install_cloudflared_candidate "${fallback_version}" "${fallback_expected}" sha256 "${asset}"; then
+      return 0
+    fi
+    fatal "cloudflared 安装失败：最新版与固定版本 ${fallback_version} 均不可用（已尝试官方源与本仓库镜像）。"
+  fi
+  fatal "无法获取 cloudflared 可信版本/校验值，拒绝安装未校验的二进制。"
 }
 
 install_core() {
@@ -301,7 +360,12 @@ install_core() {
   init_storage
   sync_project_assets_from_source
   install_singbox_core
-  install_cloudflared_bin
+  if argo_required; then
+    install_cloudflared_bin
+  else
+    print_info "未启用 Argo：跳过 cloudflared 安装（仅 Argo 节点需要，节省磁盘与内存）。"
+    cleanup_unused_cloudflared
+  fi
   ensure_low_memory_guard
   render_config
   apply_network_tune
@@ -323,15 +387,25 @@ update_script() {
   local latest_tag
   # 首选 GitHub API；不可用时回退 jsdelivr 镜像索引（只接受 v0.0.0 语义化 tag，
   # 防止二进制镜像等特殊 tag 混入）
-  latest_tag="$(curl -fsSL --retry 3 --retry-delay 2 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)"
+  latest_tag="$(curl -fsSL --retry 2 --retry-delay 2 --max-time 20 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)"
   if [ -z "${latest_tag}" ]; then
     latest_tag="$(curl -fsSL --retry 2 --max-time 20 "https://data.jsdelivr.com/v1/package/gh/${REPO_OWNER}/${REPO_NAME}" 2>/dev/null | jq -r '.versions[]? | select(type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null | head -n 1 || true)"
     [ -n "${latest_tag}" ] && print_info "GitHub API 不可用，已经 jsdelivr 获取最新版本：${latest_tag}"
   fi
-  [ -n "${latest_tag}" ] || fatal "无法获取最新发布版本。"
+  [ -n "${latest_tag}" ] || {
+    print_err "无法获取最新发布版本（GitHub API 与 jsdelivr 均不可用）。"
+    return 1
+  }
   acquire_lock
-  install_release_bundle "${latest_tag}"
+  # 更新失败必须返回菜单，而不是让 fatal/exit 把交互会话一起带走
+  if ! install_release_bundle "${latest_tag}"; then
+    release_lock
+    print_err "更新失败，当前版本保持可用。"
+    return 1
+  fi
   sanitize_permissions
+  cleanup_unused_cloudflared || true
+  apply_network_tune || true
   # 让运行中的服务与新版本文件保持一致（配置未变时仅为快速重启）
   if [ -x "${SINGBOX_BIN}" ] && [ -f "${CONFIG_FILE}" ]; then
     print_info "重启服务以应用新版本..."
@@ -340,6 +414,7 @@ update_script() {
   fi
   release_lock
   print_ok "项目文件已更新到 ${latest_tag}"
+  return 0
 }
 
 uninstall_project() {

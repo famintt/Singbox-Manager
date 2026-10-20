@@ -34,16 +34,24 @@ delete_all_nodes() {
 
 print_node_list() {
   local idx=1
-  local tag protocol name port public_ip
+  local tag protocol name port public_ip link
   public_ip="$(get_public_ip)"
   while IFS= read -r tag; do
     [ -n "${tag}" ] || continue
     protocol="$(node_value "$tag" "protocol")"
     name="$(node_value "$tag" "name")"
     port="$(node_value "$tag" "port")"
+    link="$(build_share_link "$tag" "$public_ip")"
+    # 名称一行、链接单独一行（链接顶格且前后留空行），方便终端里双击/三击
+    # 整行复制；不再把"链接: "前缀和 URL 混在同一行。
     echo "${idx}. ${name} | ${protocol} | 端口: ${port}"
     echo "   标识: ${tag}"
-    echo "   链接: $(build_share_link "$tag" "$public_ip")"
+    if [ -n "${link}" ]; then
+      printf '%s\n\n' "${link}"
+    else
+      echo "   （链接暂不可用：Argo 隧道可能尚未分配域名，稍后重试 sbm list）"
+      echo
+    fi
     idx=$((idx + 1))
   done < <(iter_node_tags)
 

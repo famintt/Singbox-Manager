@@ -538,7 +538,11 @@
     }
     var url = val('install-src') === 'raw' ? RAW_BASE : RELEASE_BASE;
     var dl = val('dl') || 'curl';
-    var fetcher = dl === 'curl' ? ('curl -fsSL ' + url) : ('wget -qO- ' + url);
+    // 首选用户选择的下载器，失败（如 Alpine 无 curl）自动回退另一种，避免
+    // `bash <(curl ...)` 在精简系统上静默失败（v1.6.0）。
+    var fetcher = dl === 'curl'
+      ? ('curl -fsSL ' + url + ' 2>/dev/null || wget -qO- ' + url)
+      : ('wget -qO- ' + url + ' 2>/dev/null || curl -fsSL ' + url);
     var s2 = '';
     envs.forEach(function (p) {
       if (p[1] !== '' && p[1] != null) s2 += p[0] + '=' + p[1] + ' \\\n';

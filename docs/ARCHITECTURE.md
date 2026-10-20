@@ -18,7 +18,7 @@ jq fork）。性能空间收窄后，本轮聚焦架构：`common.sh`（1678 行
 ### lib/common.sh（24 组职责混装）
 日志输出、前置检查、下载校验、存储初始化、文件锁、JSON 底层、存储访问、
 备份恢复、编码/校验、设置、公网 IP、ID 生成、证书材料、Argo 域名、重启计数、
-端口探测、调优门控、测速、内核调优、cloudflared 上游、PID 管理、日志轮转、
+端口探测、调优门控、内核调优、cloudflared 上游、PID 管理、日志轮转、
 Go 内存、分享链接（L1545 调 `node_meta_array` → 反向依赖）。
 
 ### lib/nodes.sh（8 大块）
@@ -46,7 +46,7 @@ CRUD 清理、CLI 命令（print_node_list/sub_command/list_nodes/...）。
 ```
 工具层 env/io/fmt
   └── 存储层 storage/settings/network
-        └── 领域层 cert/render/links/argo/tune/speedtest
+        └── 领域层 cert/render/links/argo/tune
               └── 编排层 service/install
                     └── 表现层 menu/cli
 ```
@@ -65,12 +65,11 @@ CRUD 清理、CLI 命令（print_node_list/sub_command/list_nodes/...）。
 11. `node-auto.sh` —— 环境变量自动安装（auto_*）
 12. `node-cmd.sh` —— CLI 命令（list/sub/del/show/restart 等）
 13. `argo.sh` —— Argo/TryCloudflare 域名与隧道进程
-14. `tune.sh` —— 内核调优（BBR、sysctl、buffer 档位）
-15. `speedtest.sh` —— 测速与网络测量
-16. `service.sh` —— 服务生命周期、systemd/openrc、PID、Go 内存
-17. `install.sh` —— 安装升级、依赖、核心组件
-18. `menu.sh` —— 交互菜单 + 输入提示工具
-19. `cli.sh` —— 命令分发（sb.sh 的 main）
+14. `tune.sh` —— 内核调优（BBR、fq qdisc、固定 TCP 缓冲；参数对齐 jyucoeng bbr.sh，无测速）
+15. `service.sh` —— 服务生命周期、systemd/openrc、PID、Go 内存
+16. `install.sh` —— 安装升级、依赖、核心组件
+17. `menu.sh` —— 交互菜单 + 输入提示工具
+18. `cli.sh` —— 命令分发（sb.sh 的 main）
 
 ### 加载约定
 - `SBM_MODULES` 有序数组定义在 env.sh，sb.sh 与 watchdog.sh 共用一套循环加载。

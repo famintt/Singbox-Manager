@@ -11,6 +11,13 @@ bash <(curl -fsSL https://github.com/plitoy/singbox-manager/releases/latest/down
 sbm          # 打开交互菜单
 ```
 
+无 curl 的精简系统（如纯净 Alpine）可用 wget，或让命令自动回退：
+
+```bash
+bash <(wget -qO- https://github.com/plitoy/singbox-manager/releases/latest/download/install.sh)
+bash <(curl -fsSL https://github.com/plitoy/singbox-manager/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/plitoy/singbox-manager/releases/latest/download/install.sh)
+```
+
 ## 环境变量一键安装
 
 端口变量启用对应协议，其余可选；`rep` 清空重建（适合首次/重置），`ins` 保留已有节点追加：
@@ -45,11 +52,11 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `ws_path` | WS 路径 | 随机 |
 | `up_mbps` `down_mbps` | HY2 带宽 | 200 |
 | `socks5_username` `socks5_password` | SOCKS5 账号 | user / 随机 |
-| `net_tune` | 网络内核调优（BBR+fq+缓冲，自动测速优化参数；`0/off/no` 关闭） | 开启 |
-| `net_tune_region` | 自动优化档位：`asia`（保守）或 `overseas`（大缓冲），未设时按实测延迟自动推断（v1.2.3） | 按延迟自动 |
-| `net_tune_bandwidth_mbps` | 显式指定带宽（Mbps），跳过自动测速直接按档位优化 | 自动测速 |
-| `NET_TUNE_SKIP_SPEEDTEST=1` | 跳过自动测速（缺少 speedtest 或网络受限时回退 1000Mbps 档位） | 未设置 |
-| `NET_TUNE_SKIP_CONFIRM=1` | 跳过测速后的交互确认（非交互环境默认跳过） | 交互环境确认 |
+| `net_tune` | 网络内核调优（BBR + fq + 固定 TCP 缓冲，参数对齐 jyucoeng/singbox-tools `bbr.sh`；`0/off/no` 关闭） | 开启 |
+| `net_tune_mtu` | 可选：显式设置默认网卡 MTU（576-9000）；不填表示保持系统现值（推荐，避免破坏 PPPoE/隧道） | 不修改 |
+| `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
+| `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
+| `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
 
 ## WS-TLS + CDN（CF 证书方案，v1.2.4）
 
@@ -128,7 +135,9 @@ tests/smoke.sh               冒烟测试
 - 保活：systemd 环境用 service + timer；OpenRC/无 systemd 用 cron + pidfile，cloudflared 异常退出约 1 分钟内自动拉起
 - WS-TLS CDN 证书方案（v1.2.4）：CDN 中转统一单端口（`wspt`=回源端口），Cloudflare SSL 用 Full/Full(Strict) 以 HTTPS 回源；`cert=self` 自签即可支持 Full，`cert=custom` 供 Full(Strict) 用 Cloudflare Origin CA 证书；已废弃 `ws_cdn_origin_port` 明文回源。
 - WS-TLS CDN 证书粘贴式导入（v1.2.5）：`cert=custom` 时界面直接把 PEM 证书/私钥内容粘贴进命令（`cert_b64`/`key_b64`），服务器解码写入托管目录自动加载，无需先上传文件；`cert_path`/`key_path` 文件路径方式保留兼容。
-- 智能网络调优（v1.2.0，吸收 Actions-bbr-v3 思路）：默认启用 `BBR + fq` + 收发缓冲，首次运行时**自动测速**（Ookla speedtest 官方 CLI，自包含安装于管理器目录，可 `NET_TUNE_SKIP_SPEEDTEST=1` 跳过），同时测速并解析**延迟**（v1.2.3），并按带宽档位 + 地区档位（`asia` 保守 / `overseas` 大缓冲，未显式设置时按延迟自动推断）+ **物理内存上限**综合推荐 TCP buffer；交互环境下测速结果会先给用户**确认/覆写**（`NET_TUNE_SKIP_CONFIRM=1` 跳过），确认后结果持久化到 `settings.json`，watchdog 后续轮次直接沿用不再重复测速；补充 `tcp_limit_output_bytes=4MB`、`tcp_slow_start_after_idle=0`；管理菜单新增 **10. BBR+FQ+缓存设置** 可随时重填带宽/延迟并自动重新应用。
+- 网络内核调优（v1.6.0，参数对齐 [jyucoeng/singbox-tools bbr.sh](https://github.com/jyucoeng/singbox-tools)）：默认启用 `BBR + fq`，**不再测速/不再推断带宽**，固定使用 `fq quantum=18028 initial_quantum=90140`、`tcp_rmem=4096 131072 33554432`、`tcp_wmem=4096 16384 33554432`、`tcp_limit_output_bytes=4194304`；持久化到 `/etc/sysctl.d/99-singbox-manager-net-tune.conf`，watchdog 每分钟检查并补齐重启后丢失的 fq qdisc（容器 noqueue 网卡自动跳过）；菜单 **8. BBR+FQ+缓存设置** 可随时重应用/查看，无任何网络测速环节。
+- 按需交付：`cloudflared` 仅在启用 Argo（环境变量 `argo` 或已存在 `vless-argo` 节点）时安装；纯 Reality/WS/TUIC/HY2/SOCKS5 部署不再白占约 40MB 磁盘；无 Argo 时更新/重装会自动回收未使用的 cloudflared，添加 Argo 节点时再按需安装。
+- 输出格式：`sbm list` / 安装结果改为**名称一行、分享链接单独顶格一行**（前后留空行），终端里双击/三击即可整行复制，不再把"链接: "前缀和 URL 混排。
 - 安全：`set -eEuo pipefail`、`umask 077`、secrets/证书/pid 全部 600；分享链接 authority 对 IPv6 正确加方括号（不再先做查询参数编码）；`build_share_link` 局部变量隔离（`fp` 不泄漏到全局）
 - CI：shellcheck / bash -n / shfmt / 冒烟测试 / 可复现 bundle 构建 / 版本与 `worker.js` 一致性门禁
 - 上游版本见 `metadata/upstream.env`

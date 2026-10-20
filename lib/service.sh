@@ -494,9 +494,9 @@ start_service() {
       env_prefix+=(GOGC="off")
     fi
     if [ "${#env_prefix[@]}" -gt 0 ]; then
-      nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 &
+      nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     else
-      nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 &
+      nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     fi
     write_pid_file "${PID_FILE}" "$!"
   fi

@@ -78,88 +78,23 @@ pause_menu() {
   read -r -p "按回车继续..." _ || true
 }
 
-net_tune_display_values() {
-  local bw rtt region buf cap
-  bw="$(get_setting "net_tune_bandwidth_mbps")"
-  rtt="$(get_setting "net_tune_latency_ms")"
-  region="$(get_setting "net_tune_region")"
-  buf="$(get_setting "net_tune_buffer_mb")"
-  cap="$(get_tcp_buffer_cap_mb)"
-  printf '当前：带宽 %s Mbps | 延迟 %s ms | 档位 %s | TCP缓冲 %s MB（内存上限 %s MB）\n' \
-    "$(hl_num "${bw:-未测}")" "$(hl_num "${rtt:-未测}")" "${region:-未设}" "$(hl_num "${buf:-未算}")" "$(hl_num "${cap}")"
-}
-
-net_tune_apply_manual() {
-  local bandwidth="$1" latency="$2" region buffer_mb buffer_bytes
-  region="$(infer_net_tune_region "${latency}")"
-  buffer_mb="$(calculate_net_tune_buffer_mb "${bandwidth}" "${region}")"
-  set_setting "net_tune_bandwidth_mbps" "${bandwidth}"
-  set_setting "net_tune_latency_ms" "${latency}"
-  set_setting "net_tune_region" "${region}"
-  set_setting "net_tune_buffer_mb" "${buffer_mb}"
-  buffer_bytes=$((buffer_mb * 1024 * 1024))
-  if [ "$(id -u 2>/dev/null || echo 1)" = "0" ] && command_exists sysctl; then
-    apply_sysctls "${buffer_bytes}"
-    apply_sysctls_extra
+# 交互输入统一落到控制终端：sshd 在 `ssh host sbm`、部分面板/脚本包装器下
+# 会把 stdin 接成管道，read 立即 EOF，菜单一闪而过（长期运行后误以为"sbm 坏了"）。
+# 仅当 stdout 仍是终端且 /dev/tty 可读写时才切换，管道/CI 场景保持原样。
+ensure_menu_tty() {
+  # 仅 stdin 是字符设备（典型为 /dev/null）且 stdout 仍是终端时，才改接控制终端；
+  # stdin 是管道/FIFO（printf ... | sbm、脚本喂输入）或普通文件时保持原样，
+  # 绝不能把用户已重定向的输入吞掉。
+  if [ ! -t 0 ] && [ -c /dev/stdin ] && [ -t 1 ] && [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    exec </dev/tty
   fi
-  print_ok "已应用：带宽 ${COLOR_NUM_HL}${bandwidth}${COLOR_RESET} Mbps，延迟 ${COLOR_NUM_HL}${latency}${COLOR_RESET} ms（${region} 档）→ TCP 缓冲 ${COLOR_NUM_HL}${buffer_mb}${COLOR_RESET}MB。"
-}
-
-net_tune_menu() {
-  local choice bw rtt buf
-  while true; do
-    print_header
-    echo "BBR+FQ+缓存设置"
-    echo
-    net_tune_display_values
-    echo
-    echo "1. 自动测速并确认（测速度+延迟，可人工复核）"
-    echo "2. 手动重填带宽与延迟"
-    echo "3. 查看当前生效 sysctl 网络参数"
-    echo "0. 返回"
-    echo
-    read -r -p "请选择: " choice || return 0
-    case "${choice}" in
-    1)
-      # 清空已持久化结果强制重新测速+确认（apply_network_tune 见持久化值则跳过）
-      set_setting "net_tune_buffer_mb" ""
-      set_setting "net_tune_bandwidth_mbps" ""
-      set_setting "net_tune_latency_ms" ""
-      apply_network_tune
-      pause_menu
-      ;;
-    2)
-      bw="$(prompt_positive_integer "带宽 (Mbps)" "1000")"
-      rtt="$(prompt_with_default "延迟 (ms，留空自动推断档位)" "$(get_setting "net_tune_latency_ms")")"
-      rtt="$(normalize_input "${rtt}")"
-      if ! [[ "${rtt}" =~ ^[0-9]+$ ]]; then
-        print_warn "延迟无效（${rtt:-空}），回退按 asia 档。"
-        rtt=""
-      fi
-      net_tune_apply_manual "${bw}" "${rtt}"
-      pause_menu
-      ;;
-    3)
-      echo
-      echo "------------------ net.core ------------------"
-      sysctl net.core.rmem_max net.core.wmem_max net.core.default_qdisc 2>/dev/null || echo "(无)"
-      echo "------------------ net.ipv4 ------------------"
-      sysctl net.ipv4.tcp_congestion_control net.ipv4.tcp_rmem net.ipv4.tcp_wmem \
-        net.ipv4.tcp_limit_output_bytes net.ipv4.tcp_slow_start_after_idle 2>/dev/null || echo "(无)"
-      echo
-      pause_menu
-      ;;
-    0) return 0 ;;
-    *)
-      print_warn "无效的选择。"
-      sleep 1
-      ;;
-    esac
-  done
+  return 0
 }
 
 main_menu() {
-  init_storage
+  if ! init_storage; then
+    print_warn "存储目录初始化失败，菜单仍会显示；涉及写入的操作可能失败（请检查磁盘/权限）。"
+  fi
   while true; do
     print_header
     echo "1. 安装/更新核心组件"
@@ -205,7 +140,7 @@ main_menu() {
       pause_menu
       ;;
     7)
-      update_script
+      update_script || print_warn "更新未完成，已保留当前可用版本。"
       pause_menu
       ;;
     8)
@@ -235,6 +170,7 @@ print_cli_usage() {
 
 命令:
   (无参数)   打开交互式主菜单
+  menu       强制打开交互式主菜单（等价无参数）
   rep        覆盖式一键安装：备份后清空已有节点，按环境变量重建并启动
   ins        追加式一键安装：备份后保留已有节点，按环境变量追加节点并启动
   list       查看节点与分享链接
