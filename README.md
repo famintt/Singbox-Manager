@@ -61,6 +61,11 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
 | `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
 | `sub_token` | singbox-sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
+| `server_ip` | 分享链接使用的服务器 IP；默认自动探测 | 自动 |
+| `direct_host` | 直连协议链接显示的域名，优先于 server_ip/public_ip | 空 |
+| `reality_private` / `reality_public` | 固定 Reality 密钥对（必须成对提供） | 自动生成 |
+| `socks5_wl_flag` / `socks5_ips` | Socks5 源地址白名单（iptables；逗号分隔 IP/CIDR） | 关闭 / 空 |
+| `debug_flag` | 调试日志开关（1=debug） | 0 |
 | `sub_machine` | Worker 中的机器 slug，默认取 `name` 或主机名并转小写 | 自动 |
 | `sub_port` | 临时订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
 
