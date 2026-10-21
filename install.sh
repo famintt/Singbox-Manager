@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="plitoy"
 REPO_NAME="singbox-manager"
-PROJECT_VERSION="v1.8.0"
-PACKAGE_NAME="singbox-manager-v1.8.0.tar.gz"
+PROJECT_VERSION="v1.8.1"
+PACKAGE_NAME="singbox-manager-v1.8.1.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="b8781ca006d78fe87aaff58eaa4382a36dd9646b9fc583d0011d0767b2c36cd9"
+PACKAGE_SHA256="abb45b8fb73610acdf689b3a6c079332d72a7137d538198aa077e6188c0e9698"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 INSTALL_BIN="/usr/local/bin/sbm"
