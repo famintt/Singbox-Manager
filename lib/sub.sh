@@ -60,7 +60,8 @@ sub_build_file() {
   dir="$(sub_dir)"
   ensure_dir_mode "${dir}" 700
   token="$(sub_token)"
-  public_ip="$(get_public_ip 2>/dev/null || true)"
+  # 串行探测：避免在部分 Alpine/Bash 组合下，命令替换内的并行 wait 反复空转。
+  public_ip="$(SBM_IP_PROBE_PARALLEL=0 get_public_ip 2>/dev/null || true)"
   tmp="$(mktemp "${dir}/.sub.XXXXXX")" || return 1
   links_tmp="$(mktemp "${dir}/.links.XXXXXX")" || {
     rm -f "${tmp}"
@@ -156,7 +157,9 @@ sub_tunnel_start() {
     --url "http://127.0.0.1:${port}" >>"${log}" 2>&1 </dev/null &
   pid=$!
   write_pid_file "${pid_file}" "${pid}"
-  domain="$(wait_for_trycloudflare_domain_verified "${log}" 60 1 "${pid}" || true)"
+  # 订阅隧道只用于测试分发，域名出现在 cloudflared 日志即可；跳过 DoH
+  # 发布核验，避免弱网/NAT DNS 与 Bash 子 shell wait 组合卡住。
+  domain="$(SBM_ARGO_SKIP_DNS_VERIFY=1 wait_for_trycloudflare_domain_verified "${log}" 60 1 "${pid}" || true)"
   if [ -z "${domain}" ]; then
     kill_pid_file "${pid_file}" "${CLOUDFLARED_BIN}" >/dev/null 2>&1 || true
     print_err "订阅临时隧道启动失败，日志：${log}"

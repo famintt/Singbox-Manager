@@ -33,7 +33,7 @@ extract_public_ip() {
 }
 
 get_public_ip() {
-  local ip ipver flag url
+  local ip ipver flag url _pid
   local cached cached_ts now ttl cached_ver
 
   if [ -n "${PUBLIC_IP_CACHE}" ]; then
@@ -96,14 +96,20 @@ get_public_ip() {
       [ -n "${probe_tmp}" ] || probe_tmp="${TMPDIR:-/tmp}/ipprobe.$$"
       mkdir -p "${probe_tmp}"
       _i=0
+      local -a probe_pids=()
       for _u in "${probe_urls[@]}"; do
         # 子 shell 继承 ERR trap：内部 curl|tr 管线在低可达源失败时会打出
         # "命令执行失败: node-cmd.sh:38" 红字噪音(8b77816 只兜了缓存写)。
         # 管线尾部补 || true,让失败静默收敛(本探测本就容忍部分源失败)。
         (curl -fsS --max-time 5 ${flag} "$_u" 2>/dev/null | tr -d '\r\n' || true) >"${probe_tmp}/${_i}" &
+        probe_pids+=("$!")
         _i=$((_i + 1))
       done
-      wait || true
+      # 裸 wait 在部分 Bash 5.2/5.3 的命令替换子 shell 中会对继承的 job
+      # 反复 ECHILD 空转；逐个等待自己启动的 PID。
+      for _pid in "${probe_pids[@]}"; do
+        wait "${_pid}" 2>/dev/null || true
+      done
       for _f in "${probe_tmp}"/*; do
         [ -f "${_f}" ] || continue
         if rawip="$(extract_public_ip "$(tr -d '\r\n' <"${_f}" 2>/dev/null || true)")"; then

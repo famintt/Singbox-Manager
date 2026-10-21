@@ -92,8 +92,9 @@ argo_domain_resolvable() {
     # A2：2 源 × A/AAAA 四路并发核验（原串行最坏 4×6s→并行 ≈6s），
     # 语义与原实现一致：任一有记录→已发布；有应答但不含记录→未发布；
     # 全部不可达→fail-open（隧道日志已出现域名即放行，弱网不回滚）。
-    local probe_tmp _f raw _i=0 _any_ok=0 _any_rec=0
+    local probe_tmp _f raw _i=0 _any_ok=0 _any_rec=0 _pid
     local base_url record_type
+    local -a probe_pids=()
     probe_tmp="$(mktemp -d "${BASE_DIR}/.argodoh.XXXXXX" 2>/dev/null || true)"
     [ -n "${probe_tmp}" ] || probe_tmp="$(mktemp -d 2>/dev/null || true)"
     [ -n "${probe_tmp}" ] || probe_tmp="${TMPDIR:-/tmp}/argodoh.$$"
@@ -108,10 +109,15 @@ argo_domain_resolvable() {
             printf 'E'
           fi
         ) >"${probe_tmp}/${_i}" &
+        probe_pids+=("$!")
         _i=$((_i + 1))
       done
     done
-    wait || true
+    # 不使用裸 wait：部分 Bash 5.2/5.3 在命令替换子 shell 中会继承父 shell
+    # 的 job 表，裸 wait 对非子进程反复 ECHILD，导致 100% CPU 空转。
+    for _pid in "${probe_pids[@]}"; do
+      wait "${_pid}" 2>/dev/null || true
+    done
     for _f in "${probe_tmp}"/*; do
       [ -f "${_f}" ] || continue
       raw="$(tr -d '\r\n' <"${_f}" 2>/dev/null || true)"
