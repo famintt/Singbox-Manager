@@ -255,12 +255,13 @@
           <label>启用 CDN <span class="pill">ws_mode</span></label>
           <div class="ctl">
             <select id="ws-mode" class="has-hint">
-              <option value="cdn" selected>启用 CDN（Cloudflare 中转）</option>
-              <option value="direct">不启用 CDN（WS-TLS 直连）</option>
+              <option value="" selected>不启用 CDN</option>
+              <option value="cdn">启用 CDN（Cloudflare 中转）</option>
             </select>
             <span class="hint-inline">选择后再填域名/证书</span>
           </div>
         </div>
+        <div id="ws-extra" style="display:none">
         <div class="row">
           <label>VLESS-WS-TLS 端口 <span class="pill">wspt</span></label>
           <div class="ctl">
@@ -301,6 +302,7 @@
         <div class="row" id="row-ws-key-content">
           <label>源站私钥（PEM） <span class="pill">key</span> <b style="color:var(--warn)">必填</b></label>
           <textarea id="ws_key_content" rows="5" placeholder="粘贴 PEM 私钥全文，如：&#10;-----BEGIN PRIVATE KEY-----&#10;MIIE...&#10;-----END PRIVATE KEY-----"></textarea>
+        </div>
         </div>
       </section>
 
@@ -370,6 +372,7 @@
             <span class="hint-inline">选择启用后再填下方端口</span>
           </div>
         </div>
+        <div id="argo-extra" style="display:none">
         <div class="row">
           <label>CF 优选域名 <span class="pill">argo_cdn_host</span></label>
           <div class="ctl">
@@ -403,6 +406,7 @@
         <div class="row">
           <label>隧道 Token <span class="pill">agk</span></label>
           <input type="text" id="agk" placeholder="ey 开头字符串或 {…} JSON">
+        </div>
         </div>
         <div class="sep"></div>
       </section>
@@ -666,7 +670,7 @@
     // SNI 与 WS
     strEnv('vl_sni', 'vl_sni', envs);
     // WS-TLS：wspt 启用；ws-mode 控制 CDN 中转或直连
-    if (val('wspt')) {
+    if (val('wspt') && val('ws-mode') === 'cdn') {
       var wsMode = val('ws-mode') || 'cdn';
       envs.push(['ws_mode', qv(wsMode)]);
       if (wsMode === 'cdn') {
@@ -712,13 +716,17 @@
   function syncArgo() {
     var on = val('argo') === 'vlpt';
     $id('argo_pt').disabled = !on;
+    var box = $id('argo-extra');
+    if (box) box.style.display = on ? '' : 'none';
   }
   function syncCert() { /* 证书/私钥行始终可编辑，不做锁定 */ }
   function syncWs() {
     var on = val('ws-mode') === 'cdn';
-    ['cdn_host', 'cdn_port', 'ws_cdn_sni', 'ws_cert_content', 'ws_key_content'].forEach(function (id) {
+    ['cdn_host', 'cdn_port', 'ws_cdn_sni', 'ws_cert_content', 'ws_key_content', 'wspt'].forEach(function (id) {
       var el = $id(id); if (el) el.disabled = !on;
     });
+    var box = $id('ws-extra');
+    if (box) box.style.display = on ? '' : 'none';
   }
   function syncForm() {
     var form = val('cmd-form') || 'install';
