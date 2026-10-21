@@ -149,6 +149,12 @@ wait_for_trycloudflare_domain_verified() {
     [ "${attempt}" -le "${retry}" ] || break
     domain="$(wait_for_trycloudflare_domain "${log_file}" "${timeout}" 2 "${pid}" || true)"
     [ -n "${domain}" ] || continue
+    # NAT/弱网环境可跳过 DoH 发布核验（日志已出现域名即认为注册成功），
+    # 避免个别 DNS 环境卡住安装流程。
+    if [ "${SBM_ARGO_SKIP_DNS_VERIFY:-0}" = "1" ]; then
+      printf '%s' "${domain}"
+      return 0
+    fi
     if argo_domain_resolvable "${domain}"; then
       printf '%s' "${domain}"
       return 0

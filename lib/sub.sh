@@ -177,6 +177,9 @@ sub_start() {
   sub_build_file || return 1
   sub_http_start || return 1
   sub_tunnel_start || return 1
+  if [ -s "$(sub_url_file)" ]; then
+    print_ok "订阅链接：$(cat "$(sub_url_file)")"
+  fi
   return 0
 }
 

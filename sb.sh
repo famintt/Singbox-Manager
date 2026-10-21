@@ -7,7 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="Singbox 管理器"
-SCRIPT_VERSION="1.7.0-test1"
+SCRIPT_VERSION="1.7.0-test2"
 REPO_OWNER="plitoy"
 REPO_NAME="singbox-manager"
 
