@@ -309,10 +309,22 @@
       <section class="card">
         <h2>⑦ MTProxy <span class="tip">独立 Go 版（mtg），不依赖 sing-box</span></h2>
         <div class="row">
-          <label>监听端口 <span class="pill">mtpt</span></label>
-          <input type="text" class="port-input" id="mtpt" placeholder="填写端口即启用，或点 🎲 随机" inputmode="numeric">
+          <label>启用 MTProxy <span class="pill">mtp</span></label>
+          <div class="ctl">
+            <select id="mtp-mode" class="has-hint">
+              <option value="" selected>不启用 MTProxy</option>
+              <option value="on">启用 MTProxy（mtg）</option>
+            </select>
+            <span class="hint-inline">选择后再填监听端口</span>
+          </div>
         </div>
-        <div class="cmdlist" id="mtp-cmds"></div>
+        <div id="mtp-extra" style="display:none">
+          <div class="row">
+            <label>监听端口 <span class="pill">mtpt</span></label>
+            <input type="text" class="port-input" id="mtpt" placeholder="填写端口即启用，或点 🎲 随机" inputmode="numeric">
+          </div>
+          <div class="cmdlist" id="mtp-cmds"></div>
+        </div>
       </section>
       </div>
 
@@ -414,21 +426,33 @@
       <section class="card">
         <h2>⑥ SOCKS5 账号 <span class="tip">填写 socks5pt 后生效</span></h2>
         <div class="row">
-          <label>SOCKS5 端口 <span class="pill">socks5pt</span></label>
-          <input type="text" class="port-input" id="socks5pt" placeholder="如 31017，或点 🎲 随机" inputmode="numeric">
-        </div>
-        <div class="row">
-          <label style="white-space:nowrap">SOCKS5 用户名 <span class="pill">socks5_username</span></label>
+          <label>启用 SOCKS5 <span class="pill">socks5</span></label>
           <div class="ctl">
-            <input type="text" id="socks5-username" placeholder="默认 user，或点右侧按钮">
-            <button type="button" class="mini" id="gen-s5user">生成</button>
+            <select id="socks5-mode" class="has-hint">
+              <option value="" selected>不启用 SOCKS5</option>
+              <option value="on">启用 SOCKS5（用户名/密码认证）</option>
+            </select>
+            <span class="hint-inline">选择后再填端口和账号</span>
           </div>
         </div>
-        <div class="row">
-          <label>SOCKS5 密码 <span class="pill">socks5_password</span></label>
-          <div class="ctl">
-            <input type="text" id="socks5-password" placeholder="留空随机生成，或点右侧按钮">
-            <button type="button" class="mini" id="gen-s5pass">生成</button>
+        <div id="socks5-extra" style="display:none">
+          <div class="row">
+            <label>SOCKS5 端口 <span class="pill">socks5pt</span></label>
+            <input type="text" class="port-input" id="socks5pt" placeholder="如 31017，或点 🎲 随机" inputmode="numeric">
+          </div>
+          <div class="row">
+            <label style="white-space:nowrap">SOCKS5 用户名 <span class="pill">socks5_username</span></label>
+            <div class="ctl">
+              <input type="text" id="socks5-username" placeholder="默认 user，或点右侧按钮">
+              <button type="button" class="mini" id="gen-s5user">生成</button>
+            </div>
+          </div>
+          <div class="row">
+            <label>SOCKS5 密码 <span class="pill">socks5_password</span></label>
+            <div class="ctl">
+              <input type="text" id="socks5-password" placeholder="留空随机生成，或点右侧按钮">
+              <button type="button" class="mini" id="gen-s5pass">生成</button>
+            </div>
           </div>
         </div>
       </section>
@@ -647,9 +671,14 @@
     var tail = val('sbm-tail') || 'rep';
     var envs = [];
     // MTProxy：独立 Go 版，端口变量 mtpt；与下方 sing-box 协议无关
-    numEnv('mtpt', 'mtpt', envs);
+    if (val('mtp-mode') === 'on') {
+      numEnv('mtpt', 'mtpt', envs);
+    }
     // 直连协议端口
-    ['vlrt', 'wspt', 'tupt', 'anypt', 'hypt', 'socks5pt'].forEach(function (k) { numEnv(k, k, envs); });
+    ['vlrt', 'wspt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    if (val('socks5-mode') === 'on') {
+      numEnv('socks5pt', 'socks5pt', envs);
+    }
     // Argo（④ 启用开关=vlpt 时才带上；argo_cdn_host/argo_cdn_port 独立于 WS-CDN）
     if (val('argo') === 'vlpt') {
       numEnv('argo_pt', 'argo_pt', envs);
@@ -694,8 +723,10 @@
     strEnv('agn', 'agn', envs);
     strEnv('agk', 'agk', envs);
     // SOCKS5
-    strEnv('socks5_username', 'socks5-username', envs);
-    strEnv('socks5_password', 'socks5-password', envs);
+    if (val('socks5-mode') === 'on') {
+      strEnv('socks5_username', 'socks5-username', envs);
+      strEnv('socks5_password', 'socks5-password', envs);
+    }
     // Worker 固定订阅：域名和密钥都填写才启用
     var subDomain = val('sub-domain');
     var subToken = val('sub-token');
@@ -728,6 +759,18 @@
     var box = $id('ws-extra');
     if (box) box.style.display = on ? '' : 'none';
   }
+  function syncMtp() {
+    var on = val('mtp-mode') === 'on';
+    var port = $id('mtpt'); if (port) port.disabled = !on;
+    var box = $id('mtp-extra'); if (box) box.style.display = on ? '' : 'none';
+  }
+  function syncSocks() {
+    var on = val('socks5-mode') === 'on';
+    ['socks5pt', 'socks5-username', 'socks5-password'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+    var box = $id('socks5-extra'); if (box) box.style.display = on ? '' : 'none';
+  }
   function syncForm() {
     var form = val('cmd-form') || 'install';
     $id('dl').disabled = form === 'sbm';
@@ -736,7 +779,7 @@
 
   /* ---------------- 事件绑定 ---------------- */
   document.addEventListener('input', function () { regen(); });
-  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncForm(); regen(); });
+  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncForm(); regen(); });
 
   $id('gen-uuid').addEventListener('click', function () { $id('uuid').value = genUuid(); regen(); });
   $id('gen-passwd').addEventListener('click', function () { $id('passwd').value = genPassword(); regen(); });
@@ -832,7 +875,7 @@
     });
   });
 
-syncArgo(); syncCert(); syncWs(); syncForm();
+syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncForm();
   regen();
 })();
 </script>
