@@ -57,7 +57,7 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
 | `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
 | `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
-| `sub` | 测试版：`sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
+| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
 | `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
 | `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
 | `sub_token` | singbox-sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
