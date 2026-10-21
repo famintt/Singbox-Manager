@@ -351,6 +351,17 @@
         </div>
         <div class="sep"></div>
         <div class="row">
+          <label>高级网络设置 <span class="pill">advanced</span></label>
+          <div class="ctl">
+            <select id="advanced-net" class="has-hint">
+              <option value="" selected>不展开（使用默认值）</option>
+              <option value="on">展开：内核调优 / TUIC 0-RTT / DNS</option>
+            </select>
+            <span class="hint-inline">默认 net_tune=1、0-RTT=1、DNS 关闭</span>
+          </div>
+        </div>
+        <div id="advanced-net-extra" style="display:none">
+        <div class="row">
           <label>网络内核调优 <span class="pill">net_tune</span></label>
           <select id="net_tune">
             <option value="1" selected>1 · BBR+fq+大缓冲（默认开启，root 生效）</option>
@@ -369,6 +380,7 @@
           <div class="ctl">
             <input type="text" id="dns_servers" placeholder="留空=关闭（默认）；如 https://1.1.1.1/dns-query,https://dns.google/resolve">
           </div>
+        </div>
         </div>
       </section>
 
@@ -460,6 +472,17 @@
       <section class="card">
         <h2>⑧ 订阅设置 <span class="tip">可选；使用 singbox-sub-worker 固定订阅</span></h2>
         <div class="row">
+          <label>启用订阅 <span class="pill">sub</span></label>
+          <div class="ctl">
+            <select id="sub-mode" class="has-hint">
+              <option value="" selected>不启用固定订阅</option>
+              <option value="on">启用 Worker 固定订阅</option>
+            </select>
+            <span class="hint-inline">选择后再填域名和 TOKEN</span>
+          </div>
+        </div>
+        <div id="sub-extra" style="display:none">
+        <div class="row">
           <label>订阅域名 <span class="pill">sub_domain</span></label>
           <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com 或 https://xxx.workers.dev">
         </div>
@@ -473,6 +496,7 @@
           创建 KV 绑定 <code>SUBS</code>，设置 Secret <code>TOKEN</code>，再把 Worker 域名和同一个 TOKEN 填到上面两行。
           两项都填写后才会启用 Worker 订阅；留空则使用原临时订阅模式。
         </p>
+        </div>
       </section>
 
       <section class="card">
@@ -491,7 +515,7 @@
             <option value="sbm">已安装 · 直接调用 sbm 命令</option>
           </select>
         </div>
-        <div class="row">
+        <div class="row" id="row-install-src">
           <label>安装源（仅安装脚本形式）</label>
           <select id="install-src">
             <option value="release">GitHub Release（推荐，经 SHA256 强校验）</option>
@@ -690,12 +714,12 @@
     strEnv('uuid', 'uuid', envs);
     strEnv('name', 'name', envs);
     strEnv('passwd', 'passwd', envs);
-    // 网络内核调优：默认开启（值=1），仅显式选 0 时下发关闭
-    if (val('net_tune') === '0') envs.push(['net_tune', "'0'"]);
-    // TUIC 0-RTT：默认开启（值=1），仅显式选 0 时下发关闭
-    if (val('tuic_zero_rtt') === '0') envs.push(['tuic_zero_rtt', "'0'"]);
-    // DNS 加密解析：留空=关闭（默认），非空时下发 dns_servers
-    strEnv('dns_servers', 'dns_servers', envs);
+    // 高级网络设置：只有展开时才下发；默认保持 net_tune=1、0-RTT=1、DNS 关闭
+    if (val('advanced-net') === 'on') {
+      if (val('net_tune') === '0') envs.push(['net_tune', "'0'"]);
+      if (val('tuic_zero_rtt') === '0') envs.push(['tuic_zero_rtt', "'0'"]);
+      strEnv('dns_servers', 'dns_servers', envs);
+    }
     // SNI 与 WS
     strEnv('vl_sni', 'vl_sni', envs);
     // WS-TLS：wspt 启用；ws-mode 控制 CDN 中转或直连
@@ -727,10 +751,10 @@
       strEnv('socks5_username', 'socks5-username', envs);
       strEnv('socks5_password', 'socks5-password', envs);
     }
-    // Worker 固定订阅：域名和密钥都填写才启用
+    // Worker 固定订阅：启用且域名和密钥都填写才下发
     var subDomain = val('sub-domain');
     var subToken = val('sub-token');
-    if (subDomain && subToken) {
+    if (val('sub-mode') === 'on' && subDomain && subToken) {
       envs.push(['sub', "'1'"]);
       envs.push(['sub_mode', "'worker'"]);
       envs.push(['sub_domain', qv(subDomain)]);
@@ -771,6 +795,25 @@
     });
     var box = $id('socks5-extra'); if (box) box.style.display = on ? '' : 'none';
   }
+  function syncAdvanced() {
+    var on = val('advanced-net') === 'on';
+    ['net_tune', 'tuic_zero_rtt', 'dns_servers'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+    var box = $id('advanced-net-extra'); if (box) box.style.display = on ? '' : 'none';
+  }
+  function syncSub() {
+    var on = val('sub-mode') === 'on';
+    ['sub-domain', 'sub-token'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+    var box = $id('sub-extra'); if (box) box.style.display = on ? '' : 'none';
+  }
+  function syncAction() {
+    var install = val('cmd-form') === 'install';
+    var row = $id('row-install-src'); if (row) row.style.display = install ? '' : 'none';
+    var src = $id('install-src'); if (src) src.disabled = !install;
+  }
   function syncForm() {
     var form = val('cmd-form') || 'install';
     $id('dl').disabled = form === 'sbm';
@@ -779,7 +822,7 @@
 
   /* ---------------- 事件绑定 ---------------- */
   document.addEventListener('input', function () { regen(); });
-  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncForm(); regen(); });
+  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncAdvanced(); syncSub(); syncAction(); syncForm(); regen(); });
 
   $id('gen-uuid').addEventListener('click', function () { $id('uuid').value = genUuid(); regen(); });
   $id('gen-passwd').addEventListener('click', function () { $id('passwd').value = genPassword(); regen(); });
@@ -875,7 +918,7 @@
     });
   });
 
-syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncForm();
+syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncAdvanced(); syncSub(); syncAction(); syncForm();
   regen();
 })();
 </script>
