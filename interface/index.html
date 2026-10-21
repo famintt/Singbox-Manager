@@ -224,6 +224,29 @@
             <select class="pick sni-pick" data-target="vl_sni"><option value="">选择…</option></select>
           </div>
         </div>
+        <div id="reality-key-wrap" style="display:none">
+        <div class="row">
+          <label>固定 Reality 密钥 <span class="pill">reality_private</span></label>
+          <div class="ctl">
+            <select id="reality-key-mode" class="has-hint">
+              <option value="" selected>不固定（自动生成）</option>
+              <option value="on">使用固定密钥对</option>
+            </select>
+            <span class="hint-inline">私钥敏感，仅在需要保留公钥时启用</span>
+          </div>
+        </div>
+        <div id="reality-key-extra" style="display:none">
+          <div class="row">
+            <label>Reality 私钥 <span class="pill">reality_private</span></label>
+            <input type="password" id="reality-private" placeholder="粘贴 PrivateKey，不会自动预填">
+          </div>
+          <div class="row">
+            <label>Reality 公钥 <span class="pill">reality_public</span></label>
+            <input type="text" id="reality-public" placeholder="粘贴 PublicKey">
+          </div>
+          <p class="note">私钥和公钥必须同时填写；只填一项会重新生成密钥对。私钥请勿泄露。</p>
+        </div>
+        </div>
         <div class="sep"></div>
         <div class="row">
           <label>TUIC SNI <span class="pill">tu_sni</span></label>
@@ -381,6 +404,21 @@
             <input type="text" id="dns_servers" placeholder="留空=关闭（默认）；如 https://1.1.1.1/dns-query,https://dns.google/resolve">
           </div>
         </div>
+        <div class="row">
+          <label>分享服务器 IP <span class="pill">server_ip</span></label>
+          <input type="text" id="server_ip" placeholder="留空自动探测；如 35.229.130.40">
+        </div>
+        <div class="row">
+          <label>直连域名 <span class="pill">direct_host</span></label>
+          <input type="text" id="direct_host" placeholder="留空使用服务器 IP；如 node.example.com">
+        </div>
+        <div class="row">
+          <label>调试日志 <span class="pill">debug_flag</span></label>
+          <select id="debug_flag">
+            <option value="0" selected>0 · 关闭</option>
+            <option value="1">1 · 开启 debug（排查完建议关闭）</option>
+          </select>
+        </div>
         </div>
       </section>
 
@@ -465,6 +503,24 @@
               <input type="text" id="socks5-password" placeholder="留空随机生成，或点右侧按钮">
               <button type="button" class="mini" id="gen-s5pass">生成</button>
             </div>
+          </div>
+          <div class="sep"></div>
+          <div class="row">
+            <label>源地址白名单 <span class="pill">socks5_wl_flag</span></label>
+            <div class="ctl">
+              <select id="socks5-wl-mode" class="has-hint">
+                <option value="" selected>不启用白名单</option>
+                <option value="on">启用 iptables 白名单</option>
+              </select>
+              <span class="hint-inline">未安装 iptables 的系统不会生效</span>
+            </div>
+          </div>
+          <div id="socks5-wl-extra" style="display:none">
+            <div class="row">
+              <label>允许的 IP/CIDR <span class="pill">socks5_ips</span></label>
+              <input type="text" id="socks5-ips" placeholder="如 1.2.3.4,10.0.0.0/8,2001:db8::/32">
+            </div>
+            <p class="note">多个地址用英文逗号分隔；启用后仅这些来源可访问 SOCKS5 端口。</p>
           </div>
         </div>
       </section>
@@ -572,6 +628,8 @@
     ['sbm list', '查看节点与分享链接'],
     ['sbm sub url', '查看/生成订阅链接'],
     ['sbm sub status', '查看订阅服务状态'],
+    ['sbm logs', '查看运行日志（最近100行）'],
+    ['sbm log_stop', '查看服务停止原因'],
     ['sbm rep', '覆盖式一键安装（按环境变量重建节点）'],
     ['sbm ins', '追加式一键安装（保留已有节点）'],
     ['sbm delall', '删除全部节点并重启服务'],
@@ -719,9 +777,16 @@
       if (val('net_tune') === '0') envs.push(['net_tune', "'0'"]);
       if (val('tuic_zero_rtt') === '0') envs.push(['tuic_zero_rtt', "'0'"]);
       strEnv('dns_servers', 'dns_servers', envs);
+      strEnv('server_ip', 'server_ip', envs);
+      strEnv('direct_host', 'direct_host', envs);
+      if (val('debug_flag') === '1') envs.push(['debug_flag', "'1'"]);
     }
     // SNI 与 WS
     strEnv('vl_sni', 'vl_sni', envs);
+    if (val('vlrt') && val('reality-key-mode') === 'on') {
+      strEnv('reality_private', 'reality-private', envs);
+      strEnv('reality_public', 'reality-public', envs);
+    }
     // WS-TLS：wspt 启用；ws-mode 控制 CDN 中转或直连
     if (val('wspt') && val('ws-mode') === 'cdn') {
       var wsMode = val('ws-mode') || 'cdn';
@@ -750,6 +815,10 @@
     if (val('socks5-mode') === 'on') {
       strEnv('socks5_username', 'socks5-username', envs);
       strEnv('socks5_password', 'socks5-password', envs);
+      if (val('socks5-wl-mode') === 'on') {
+        envs.push(['socks5_wl_flag', "'1'"]);
+        strEnv('socks5_ips', 'socks5-ips', envs);
+      }
     }
     // Worker 固定订阅：启用且域名和密钥都填写才下发
     var subDomain = val('sub-domain');
@@ -790,14 +859,28 @@
   }
   function syncSocks() {
     var on = val('socks5-mode') === 'on';
-    ['socks5pt', 'socks5-username', 'socks5-password'].forEach(function (id) {
+    ['socks5pt', 'socks5-username', 'socks5-password', 'socks5-wl-mode'].forEach(function (id) {
       var el = $id(id); if (el) el.disabled = !on;
     });
     var box = $id('socks5-extra'); if (box) box.style.display = on ? '' : 'none';
   }
+  function syncSocksWl() {
+    var on = val('socks5-mode') === 'on' && val('socks5-wl-mode') === 'on';
+    var box = $id('socks5-wl-extra'); if (box) box.style.display = on ? '' : 'none';
+    var input = $id('socks5-ips'); if (input) input.disabled = !on;
+  }
+  function syncReality() {
+    var enabled = !!val('vlrt');
+    var on = enabled && val('reality-key-mode') === 'on';
+    var wrap = $id('reality-key-wrap'); if (wrap) wrap.style.display = enabled ? '' : 'none';
+    var box = $id('reality-key-extra'); if (box) box.style.display = on ? '' : 'none';
+    ['reality-private', 'reality-public'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+  }
   function syncAdvanced() {
     var on = val('advanced-net') === 'on';
-    ['net_tune', 'tuic_zero_rtt', 'dns_servers'].forEach(function (id) {
+    ['net_tune', 'tuic_zero_rtt', 'dns_servers', 'server_ip', 'direct_host', 'debug_flag'].forEach(function (id) {
       var el = $id(id); if (el) el.disabled = !on;
     });
     var box = $id('advanced-net-extra'); if (box) box.style.display = on ? '' : 'none';
@@ -821,8 +904,8 @@
   }
 
   /* ---------------- 事件绑定 ---------------- */
-  document.addEventListener('input', function () { regen(); });
-  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncAdvanced(); syncSub(); syncAction(); syncForm(); regen(); });
+  document.addEventListener('input', function () { syncReality(); regen(); });
+  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm(); regen(); });
 
   $id('gen-uuid').addEventListener('click', function () { $id('uuid').value = genUuid(); regen(); });
   $id('gen-passwd').addEventListener('click', function () { $id('passwd').value = genPassword(); regen(); });
@@ -918,7 +1001,7 @@
     });
   });
 
-syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncAdvanced(); syncSub(); syncAction(); syncForm();
+syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
   regen();
 })();
 </script>

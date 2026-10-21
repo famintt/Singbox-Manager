@@ -50,7 +50,7 @@ REPO_NAME="singbox-manager"
 PROJECT_VERSION="v1.8.2"
 PACKAGE_NAME="singbox-manager-v1.8.2.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="50a5fd7c58d86c0582cc4ce3959d47c5d6fa9a5af6f42fee7200aeac4fb38096"
+PACKAGE_SHA256="d730e787f5b4b89c609f07e8f0756ded767dc07ce928e41ec0cc44900ca05e3e"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 INSTALL_BIN="/usr/local/bin/sbm"
