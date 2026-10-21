@@ -7,7 +7,7 @@ build_share_link() {
   local tag="$1"
   local public_ip="${2:-}"
   local protocol name port host uuid password username fp
-  local reality_server public_key short_id ws_path preferred_domain endpoint_domain host_domain tls_server cert_mode ws_mode cdn_port cdn_sni ext certificate_path fp insecure_flag
+  local reality_server public_key short_id ws_path preferred_domain endpoint_domain host_domain tls_server cert_mode ws_mode cdn_port cdn_sni ext certificate_path fp insecure_flag direct_host server_ip
 
   # 单次 jq 批量取出全部字段（nodes+secrets），替代逐字段 node_value/secret_value
   # 的多次 jq 进程（每次 sbm list/sub 对每个节点可省十次左右 jq 启动）
@@ -33,7 +33,15 @@ build_share_link() {
   username="${NODE_META[24]}"
   # 支持外部一次性传入解析好的公网 IP（第 2 参），便于订阅/列表在一次网络探测后
   # 复用，避免 N 个节点重复探测；未传时回退进程内缓存探测。
-  public_ip="${public_ip:-$(get_public_ip)}"
+  direct_host="$(manager_env_or_setting "direct_host" "")"
+  server_ip="$(manager_env_or_setting "server_ip" "")"
+  if [ -n "${direct_host}" ]; then
+    public_ip="${direct_host}"
+  elif [ -n "${server_ip}" ]; then
+    public_ip="${server_ip}"
+  else
+    public_ip="${public_ip:-$(get_public_ip)}"
+  fi
   host="$(wrap_host "$public_ip")"
 
   case "$protocol" in

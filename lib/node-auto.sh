@@ -68,12 +68,19 @@ auto_add_vless_reality() {
   uuid="${ENV_UUID:-$(generate_uuid)}"
   reality_server="${ENV_VL_SNI:-${DEFAULT_REALITY_SERVER}}"
 
-  if ! key_output="$("${SINGBOX_BIN}" generate reality-keypair)"; then
-    print_err "生成 Reality 密钥对失败，跳过 vlrt 节点。"
-    return 1
+  private_key="$(manager_env_or_setting "reality_private" "")"
+  public_key="$(manager_env_or_setting "reality_public" "")"
+  if [ -z "${private_key}" ] || [ -z "${public_key}" ]; then
+    if [ -n "${private_key}" ] || [ -n "${public_key}" ]; then
+      print_warn "reality_private/reality_public 必须成对提供，缺少一项，将重新生成 Reality 密钥对。"
+    fi
+    if ! key_output="$("${SINGBOX_BIN}" generate reality-keypair)"; then
+      print_err "生成 Reality 密钥对失败，跳过 vlrt 节点。"
+      return 1
+    fi
+    private_key="$(printf '%s\n' "$key_output" | sed -n 's/^PrivateKey:[[:space:]]*//p' | head -n 1)"
+    public_key="$(printf '%s\n' "$key_output" | sed -n 's/^PublicKey:[[:space:]]*//p' | head -n 1)"
   fi
-  private_key="$(printf '%s\n' "$key_output" | sed -n 's/^PrivateKey:[[:space:]]*//p' | head -n 1)"
-  public_key="$(printf '%s\n' "$key_output" | sed -n 's/^PublicKey:[[:space:]]*//p' | head -n 1)"
   if [ -z "$private_key" ] || [ -z "$public_key" ]; then
     print_err "无法解析 Reality 密钥对，跳过 vlrt 节点。"
     return 1
@@ -475,7 +482,7 @@ auto_install() {
   # P5/S3：持久化性能与调优参数（go_gc / net_tune / 内存上限），使 rep、重启、
   # watchdog 等后续流程在无 install 环境变量时也能读取同一套全局配置。
   local _key _val
-  for _key in go_gc net_tune mem_high_mb mem_max_mb; do
+  for _key in go_gc net_tune mem_high_mb mem_max_mb server_ip direct_host reality_private reality_public debug_flag socks5_wl_flag socks5_ips; do
     _val="$(env_var "$_key")"
     if [ -n "${_val}" ]; then
       set_setting "$_key" "$_val"

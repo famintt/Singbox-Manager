@@ -226,7 +226,10 @@ render_config() {
   tmp="$(mktemp "${BASE_DIR}/.config.XXXXXX")"
   # 数据面日志等级可调（warn/info/debug），生产默认 warn 降低高负载磁盘 IO
   local log_level
-  log_level="$(env_var "log_level")"
+  log_level="$(manager_env_or_setting "log_level" "")"
+  if [ "$(manager_env_or_setting "debug_flag" "0")" = "1" ]; then
+    log_level="debug"
+  fi
   case "${log_level}" in
   "info" | "debug") : ;;
   *) log_level="warn" ;;

@@ -35,7 +35,11 @@ delete_all_nodes() {
 print_node_list() {
   local idx=1
   local tag protocol name port public_ip link
-  public_ip="$(get_public_ip)"
+  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
+    public_ip=""
+  else
+    public_ip="$(get_public_ip)"
+  fi
   while IFS= read -r tag; do
     [ -n "${tag}" ] || continue
     protocol="$(node_value "$tag" "protocol")"
@@ -64,7 +68,11 @@ sub_command() {
   local out_file="${1:-}"
   local links="" tag content public_ip
   init_storage
-  public_ip="$(get_public_ip)"
+  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
+    public_ip=""
+  else
+    public_ip="$(get_public_ip)"
+  fi
   while IFS= read -r tag; do
     [ -n "${tag}" ] || continue
     links+="$(build_share_link "${tag}" "$public_ip")"$'\n'

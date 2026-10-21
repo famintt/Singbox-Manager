@@ -160,7 +160,11 @@ sub_build_file() {
   ensure_dir_mode "${dir}" 700
   token="$(sub_token)"
   # 串行探测：避免在部分 Alpine/Bash 组合下，命令替换内的并行 wait 反复空转。
-  public_ip="$(SBM_IP_PROBE_PARALLEL=0 get_public_ip 2>/dev/null || true)"
+  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
+    public_ip=""
+  else
+    public_ip="$(SBM_IP_PROBE_PARALLEL=0 get_public_ip 2>/dev/null || true)"
+  fi
   tmp="$(mktemp "${dir}/.sub.XXXXXX")" || return 1
   links_tmp="$(mktemp "${dir}/.links.XXXXXX")" || {
     rm -f "${tmp}"

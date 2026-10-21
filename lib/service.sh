@@ -351,7 +351,68 @@ service_state() {
   fi
 }
 
+socks5_whitelist_cleanup() {
+  local chain="SBM_SOCKS5_WL" ipt
+  command_exists iptables || return 0
+  for ipt in iptables ip6tables; do
+    command_exists "${ipt}" || continue
+    while "${ipt}" -S INPUT 2>/dev/null | grep -Fq -- "-j ${chain}"; do
+      "${ipt}" -D INPUT -j "${chain}" >/dev/null 2>&1 || break
+    done
+    "${ipt}" -F "${chain}" >/dev/null 2>&1 || true
+    "${ipt}" -X "${chain}" >/dev/null 2>&1 || true
+  done
+}
+
+# 仅用 iptables 做源地址白名单；没有 iptables 的环境只告警，不影响节点本身。
+socks5_whitelist_apply() {
+  local enabled ips ip port tag proto chain="SBM_SOCKS5_WL" ipt
+  enabled="$(manager_env_or_setting "socks5_wl_flag" "")"
+  case "${enabled,,}" in
+  true | 1 | yes | on) ;;
+  *) socks5_whitelist_cleanup; return 0 ;;
+  esac
+  if ! command_exists iptables; then
+    print_warn "socks5 白名单需要 iptables，当前系统不可用，未应用。"
+    return 0
+  fi
+  ips="$(manager_env_or_setting "socks5_ips" "")"
+  if [ -z "${ips}" ]; then
+    print_warn "socks5_wl_flag 已开启但 socks5_ips 为空，未应用白名单。"
+    socks5_whitelist_cleanup
+    return 0
+  fi
+  socks5_whitelist_cleanup
+  for ipt in iptables ip6tables; do
+    command_exists "${ipt}" || continue
+    "${ipt}" -N "${chain}" >/dev/null 2>&1 || true
+    "${ipt}" -F "${chain}" >/dev/null 2>&1 || true
+    for ip in ${ips//,/ }; do
+      [ -n "${ip}" ] || continue
+      "${ipt}" -A "${chain}" -s "${ip}" -j ACCEPT >/dev/null 2>&1 || true
+    done
+    "${ipt}" -A "${chain}" -j DROP >/dev/null 2>&1 || true
+  done
+  while IFS= read -r tag; do
+    [ -n "${tag}" ] || continue
+    proto="$(node_value "${tag}" "protocol")"
+    [ "${proto}" = "socks5" ] || continue
+    port="$(node_value "${tag}" "port")"
+    [[ "${port}" =~ ^[0-9]+$ ]] || continue
+    for ipt in iptables ip6tables; do
+      command_exists "${ipt}" || continue
+      "${ipt}" -I INPUT -p tcp --dport "${port}" -m comment --comment "sbm_socks5_wl" -j "${chain}" >/dev/null 2>&1 || true
+    done
+  done < <(iter_node_tags)
+}
+
 stop_service() {
+  local log_file="${BASE_DIR}/logs/sing-box.log" reason_file="${BASE_DIR}/logs/stop_reason.log"
+  if [ -s "${log_file}" ]; then
+    tail -n 50 "${log_file}" >"${reason_file}" 2>/dev/null || true
+    chmod 600 "${reason_file}" 2>/dev/null || true
+  fi
+  socks5_whitelist_cleanup || true
   if systemd_available; then
     systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
   elif openrc_available; then
@@ -501,6 +562,7 @@ start_service() {
     write_pid_file "${PID_FILE}" "$!"
   fi
 
+  socks5_whitelist_apply || true
   print_ok "服务状态：$(service_state)"
 }
 
