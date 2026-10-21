@@ -33,7 +33,7 @@ extract_public_ip() {
 }
 
 get_public_ip() {
-  local ip ipver flag url _pid
+  local ip ipver flag url _pid meta_ip
   local cached cached_ts now ttl cached_ver
 
   if [ -n "${PUBLIC_IP_CACHE}" ]; then
@@ -61,6 +61,22 @@ get_public_ip() {
     PUBLIC_IP_CACHE="${cached}"
     printf '%s' "${PUBLIC_IP_CACHE}"
     return 0
+  fi
+
+  # GCP 等云厂商的公网 IP 常为 1:1 NAT，网卡上只有内网地址。
+  # 优先从本机元数据读取，不需要外部探测，也不受临时出网故障影响。
+  if command_exists curl; then
+    meta_ip="$(curl -fsS --max-time 3 -H 'Metadata-Flavor: Google' \
+      'http://169.254.169.254/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip' \
+      2>/dev/null | tr -d '\r\n' || true)"
+    if is_ip_address "${meta_ip}" && ! is_private_ip "${meta_ip}"; then
+      PUBLIC_IP_CACHE="${meta_ip}"
+      set_setting "public_ip" "${PUBLIC_IP_CACHE}" || true
+      set_setting "public_ip_version" "4" || true
+      set_setting "public_ip_ts" "$(date +%s 2>/dev/null || printf 0)" || true
+      printf '%s' "${PUBLIC_IP_CACHE}"
+      return 0
+    fi
   fi
 
   local families=(4 6)
@@ -148,9 +164,8 @@ get_public_ip() {
   done
 
   fallback="${fallback:-127.0.0.1}"
-  print_warn "无法探测公网 IP，已回退到本机地址：${fallback}"
-  PUBLIC_IP_CACHE="$fallback"
-  printf '%s' "${PUBLIC_IP_CACHE}"
+  print_err "无法探测公网 IP（候选地址 ${fallback} 不是公网地址），拒绝用内网地址生成分享链接。请检查 VPS 出网/DNS，或在 settings.json 设置 public_ip。"
+  return 1
 }
 
 probe_tcp_port() {
