@@ -566,6 +566,15 @@ auto_install() {
   case "$(env_var "sub")" in
   1 | on | yes | true) set_setting "sub_enabled" "1" || true ;;
   esac
+  case "$(env_var "sub_mode")" in
+  worker)
+    set_setting "sub_mode" "worker" || true
+    set_setting "sub_domain" "$(env_var "sub_domain")" || true
+    set_setting "sub_token" "$(env_var "sub_token")" || true
+    set_setting "sub_machine" "$(env_var "sub_machine")" || true
+    ;;
+  *) set_setting "sub_mode" "temp" || true ;;
+  esac
   if sub_enabled; then
     sub_start || print_warn "订阅链接启动失败，可稍后在菜单/命令行重试。"
   fi

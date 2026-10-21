@@ -354,6 +354,11 @@ assert_eval_false "sub 默认关闭" 'unset sub; unset sub_enabled; sub_enabled'
 assert_eval_true "sub token 为 32 位 hex" '[[ "$(sub_token)" =~ ^[0-9a-f]{32}$ ]]'
 assert_eval_true "sub 订阅文件可生成" 'sub_build_file'
 assert_eval_true "sub 内容可 base64 解出节点链接" 'base64 -d <"$(sub_file)" | grep -q "^vless://"'
+assert_eq "sub_mode 默认 temp" "temp" "$(unset -v sub_mode; sub_mode)"
+assert_eq "sub_mode worker" "worker" "$(sub_mode=worker; sub_mode)"
+assert_eq "sub_worker_base 补 https" "https://sub.example.com" "$(sub_domain=sub.example.com; sub_worker_base)"
+assert_eq "sub_worker_base 去尾斜杠" "https://sub.example.com" "$(sub_domain=https://sub.example.com/; sub_worker_base)"
+assert_eq "sub_machine 规范化" "my-node" "$(sub_machine='My Node!'; sub_machine)"
 
 # --- PID 文件严格校验（审查 F-03） ---
 printf 'abc\n' >"${RUNTIME_DIR}/bad.pid"

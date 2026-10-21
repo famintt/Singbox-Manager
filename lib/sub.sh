@@ -23,6 +23,105 @@ sub_enabled() {
   [ "$(get_setting "sub_enabled" "0")" = "1" ]
 }
 
+sub_mode() {
+  local mode
+  mode="$(manager_env_or_setting "sub_mode" "temp")"
+  case "${mode}" in
+  worker | temp) printf '%s' "${mode}" ;;
+  *) printf 'temp' ;;
+  esac
+}
+
+sub_worker_base() {
+  local base
+  base="$(manager_env_or_setting "sub_domain" "")"
+  [ -n "${base}" ] || return 1
+  case "${base}" in
+  http://* | https://*) ;;
+  *) base="https://${base}" ;;
+  esac
+  printf '%s' "${base%/}"
+}
+
+sub_worker_token() {
+  manager_env_or_setting "sub_token" ""
+}
+
+sub_machine() {
+  local raw
+  raw="$(manager_env_or_setting "sub_machine" "")"
+  [ -n "${raw}" ] || raw="$(manager_env_or_setting "name" "")"
+  [ -n "${raw}" ] || raw="$(hostname 2>/dev/null || printf 'node')"
+  raw="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+  [ -n "${raw}" ] || raw="node"
+  printf '%s' "${raw:0:64}"
+}
+
+sub_content_hash() {
+  local file="$1"
+  if command_exists sha256sum; then
+    sha256sum "${file}" | awk '{print $1}'
+  elif command_exists shasum; then
+    shasum -a 256 "${file}" | awk '{print $1}'
+  else
+    openssl dgst -sha256 "${file}" | awk '{print $NF}'
+  fi
+}
+
+# 上报到 singbox-sub-worker；成功时写入固定订阅链接。
+sub_report() {
+  local base token machine file url header_file response_file status hash
+  base="$(sub_worker_base)" || {
+    print_err "订阅设置缺少域名（sub_domain）。"
+    return 1
+  }
+  token="$(sub_worker_token)"
+  [ -n "${token}" ] || {
+    print_err "订阅设置缺少密钥（sub_token）。"
+    return 1
+  }
+  machine="$(sub_machine)"
+  file="$(sub_file)"
+  [ -s "${file}" ] || {
+    print_err "订阅文件不存在：${file}"
+    return 1
+  }
+  command_exists curl || {
+    print_err "订阅上报需要 curl。"
+    return 1
+  }
+
+  header_file="$(mktemp "$(sub_dir)/.report-header.XXXXXX")" || return 1
+  response_file="$(mktemp "$(sub_dir)/.report-response.XXXXXX")" || {
+    rm -f "${header_file}"
+    return 1
+  }
+  chmod 600 "${header_file}" "${response_file}"
+  # token 不进入 argv，避免 ps 可见
+  printf 'Authorization: Bearer %s\nContent-Type: text/plain\n' "${token}" >"${header_file}"
+
+  status="$(curl -sS --retry 2 --retry-delay 2 --connect-timeout 10 --max-time 30 \
+    -o "${response_file}" -w '%{http_code}' \
+    -X POST -H "@${header_file}" --data-binary "@${file}" \
+    "${base}/api/v1/report/${machine}" 2>/dev/null || true)"
+  if [ "${status}" != "200" ]; then
+    print_err "订阅上报失败（HTTP ${status:-000}）：$(head -c 300 "${response_file}" 2>/dev/null || true)"
+    rm -f "${header_file}" "${response_file}"
+    return 1
+  fi
+
+  hash="$(sub_content_hash "${file}" 2>/dev/null || true)"
+  url="${base}/sub/${machine}/$(url_encode "${token}")"
+  printf '%s\n' "${url}" >"$(sub_url_file)"
+  chmod 600 "$(sub_url_file)"
+  set_setting "sub_url" "${url}" || true
+  set_setting "sub_hash" "${hash}" || true
+  set_setting "sub_machine" "${machine}" || true
+  rm -f "${header_file}" "${response_file}"
+  print_ok "订阅已上报：${url}"
+  return 0
+}
+
 sub_local_port() {
   local port
   port="$(manager_env_or_setting "sub_port" "18080")"
@@ -178,6 +277,10 @@ sub_tunnel_start() {
 
 sub_start() {
   sub_build_file || return 1
+  if [ "$(sub_mode)" = "worker" ]; then
+    sub_report || return 1
+    return 0
+  fi
   sub_http_start || return 1
   sub_tunnel_start || return 1
   if [ -s "$(sub_url_file)" ]; then
@@ -193,6 +296,16 @@ sub_stop() {
 }
 
 sub_url() {
+  if [ "$(sub_mode)" = "worker" ]; then
+    if [ ! -s "$(sub_url_file)" ]; then
+      sub_start >/dev/null 2>&1 || {
+        print_err "订阅链接生成失败。"
+        return 1
+      }
+    fi
+    cat "$(sub_url_file)"
+    return 0
+  fi
   if [ ! -s "$(sub_url_file)" ] || ! kill -0 "$(read_pid_file "$(sub_tunnel_pid_file)" 2>/dev/null || echo 0)" 2>/dev/null; then
     sub_start >/dev/null 2>&1 || {
       print_err "订阅链接启动失败。"
@@ -206,6 +319,13 @@ sub_status() {
   local url
   url="$(cat "$(sub_url_file)" 2>/dev/null || true)"
   echo "订阅服务：$(sub_enabled && echo 已启用 || echo 未启用)"
+  echo "订阅模式：$(sub_mode)"
+  if [ "$(sub_mode)" = "worker" ]; then
+    echo "Worker 域名：$(sub_worker_base 2>/dev/null || echo 未配置)"
+    echo "订阅机器：$(sub_machine)"
+    echo "订阅链接：${url:-未生成}"
+    return 0
+  fi
   echo "HTTP 端口：127.0.0.1:$(sub_local_port)"
   echo "HTTP 进程：$([ -n "$(read_pid_file "$(sub_http_pid_file)" 2>/dev/null || true)" ] && echo running || echo stopped)"
   echo "隧道进程：$([ -n "$(read_pid_file "$(sub_tunnel_pid_file)" 2>/dev/null || true)" ] && echo running || echo stopped)"
@@ -215,6 +335,14 @@ sub_status() {
 ensure_sub() {
   sub_enabled || return 0
   sub_build_file || print_warn "订阅内容生成失败（可能暂无节点）。"
+  if [ "$(sub_mode)" = "worker" ]; then
+    local hash
+    hash="$(sub_content_hash "$(sub_file)" 2>/dev/null || true)"
+    if [ ! -s "$(sub_url_file)" ] || [ "${hash}" != "$(get_setting "sub_hash" "")" ]; then
+      sub_report || return 1
+    fi
+    return 0
+  fi
   sub_http_start || return 1
   sub_tunnel_start || return 1
   return 0

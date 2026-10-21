@@ -420,7 +420,25 @@
       </section>
 
       <section class="card">
-        <h2>⑧ 执行动作 <span class="tip">尾部参数</span></h2>
+        <h2>⑧ 订阅设置 <span class="tip">可选；使用 singbox-sub-worker 固定订阅</span></h2>
+        <div class="row">
+          <label>订阅域名 <span class="pill">sub_domain</span></label>
+          <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com 或 https://xxx.workers.dev">
+        </div>
+        <div class="row">
+          <label>订阅密钥 <span class="pill">sub_token</span></label>
+          <input type="text" id="sub-token" placeholder="singbox-sub-worker 的 TOKEN（建议 UUID）">
+        </div>
+        <p class="note">
+          需先部署
+          <a href="https://github.com/plitoy/singbox-sub-worker" target="_blank" rel="noopener">singbox-sub-worker</a>：
+          创建 KV 绑定 <code>SUBS</code>，设置 Secret <code>TOKEN</code>，再把 Worker 域名和同一个 TOKEN 填到上面两行。
+          两项都填写后才会启用 Worker 订阅；留空则使用原临时订阅模式。
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>⑨ 执行动作 <span class="tip">尾部参数</span></h2>
         <div class="row">
           <label>执行动作</label>
           <select id="sbm-tail">
@@ -490,6 +508,8 @@
     ['sbm', '打开交互式主菜单'],
     ['sbm help', '查看命令用法'],
     ['sbm list', '查看节点与分享链接'],
+    ['sbm sub url', '查看/生成订阅链接'],
+    ['sbm sub status', '查看订阅服务状态'],
     ['sbm rep', '覆盖式一键安装（按环境变量重建节点）'],
     ['sbm ins', '追加式一键安装（保留已有节点）'],
     ['sbm delall', '删除全部节点并重启服务'],
@@ -660,6 +680,15 @@
     // SOCKS5
     strEnv('socks5_username', 'socks5-username', envs);
     strEnv('socks5_password', 'socks5-password', envs);
+    // Worker 固定订阅：域名和密钥都填写才启用
+    var subDomain = val('sub-domain');
+    var subToken = val('sub-token');
+    if (subDomain && subToken) {
+      envs.push(['sub', "'1'"]);
+      envs.push(['sub_mode', "'worker'"]);
+      envs.push(['sub_domain', qv(subDomain)]);
+      envs.push(['sub_token', qv(subToken)]);
+    }
     return wrapCmd(envs, tail);
   }
 

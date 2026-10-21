@@ -57,8 +57,12 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
 | `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
 | `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
-| `sub` | 测试版：`sub=1` 安装完成后启动订阅 HTTP 服务与临时隧道，输出订阅链接 | 关闭 |
-| `sub_port` | 订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
+| `sub` | 测试版：`sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 singbox-sub-worker | 关闭 |
+| `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
+| `sub_domain` | singbox-sub-worker 域名，如 `https://sbsub.example.com` | 空 |
+| `sub_token` | singbox-sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
+| `sub_machine` | Worker 中的机器 slug，默认取 `name` 或主机名并转小写 | 自动 |
+| `sub_port` | 临时订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
 
 ## WS-TLS + CDN（CF 证书方案，v1.2.4）
 
@@ -96,19 +100,32 @@ sbm un        卸载
 
 分享链接默认使用 IPv4；菜单「9. 全局设置」可切换 `v4 / v6 / auto`（仅双栈机器需要调整）。
 
-## 订阅链接（v1.7.0-test3 测试版）
+## 订阅设置（v1.7.0-test4 测试版）
 
-`sub=1` 安装时会在本机 `127.0.0.1:18080` 启动静态订阅服务，再用**第二个临时 Argo 隧道**把它暴露为：
+推荐使用固定 Worker 订阅：管理器生成全部节点链接的 base64，上报到 [singbox-sub-worker](https://github.com/plitoy/singbox-sub-worker)，客户端使用固定域名；服务器重启后订阅 URL 不变。
 
-```text
-https://<random>.trycloudflare.com/<32位token>.txt
+```bash
+sub=1 \
+sub_mode=worker \
+sub_domain='https://sbsub.example.com' \
+sub_token='<singbox-sub-worker 的 TOKEN>' \
+bash <(curl -fsSL .../install.sh) rep
 ```
 
-- 订阅内容是全部节点分享链接的 base64（标准订阅格式），不占用 NAT 机的公网端口；
-- 公网入口是 Cloudflare 443，适合只有 SSH/少量 TCP/UDP 端口的 NAT 机；
-- 临时隧道域名在 cloudflared 重启后会变化，用 `sbm sub url` 获取最新链接；
+- `sub_domain` 填 Worker 的自定义域名或 `*.workers.dev` 地址；
+- `sub_token` 只填原始值，不要带引号或 `TOKEN=`；
+- `sub_machine` 可选，默认用 `name` 或主机名生成小写 slug；
+- 安装完成后会输出：
+
+```text
+https://sbsub.example.com/sub/<machine>/<TOKEN>
+```
+
+- 也支持全量合并地址：`https://sbsub.example.com/sub/<TOKEN>`（不带 `/all`）；
 - 相关命令：`sbm sub url`、`sbm sub status`、`sbm sub stop`；
-- 订阅 token 保存在 `/usr/local/etc/singbox-manager/sub/token`（600），路径不可猜。
+- Worker 不可达时不会影响 sing-box 节点安装，只打印订阅上报失败警告。
+
+兼容旧的临时隧道模式：不设置 `sub_mode=worker` 时，`sub=1` 仍会在 `127.0.0.1:18080` 启动静态订阅服务并通过第二个临时 cloudflared 暴露；该域名重启会变化，仅适合测试。
 
 ## MTProxy（Go mtg，独立脚本）
 
