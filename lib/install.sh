@@ -412,6 +412,7 @@ update_script() {
     start_service || true
     restart_all_argo_nodes || true
   fi
+  ensure_sub || true
   release_lock
   print_ok "项目文件已更新到 ${latest_tag}"
   return 0
@@ -431,6 +432,7 @@ uninstall_project() {
   done < <(iter_node_tags)
 
   stop_service || true
+  sub_stop || true
 
   if systemd_available; then
     systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true

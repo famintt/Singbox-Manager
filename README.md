@@ -57,6 +57,8 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `net_tune_fq_quantum` / `net_tune_fq_initial_quantum` | fq qdisc 参数（默认 18028 / 90140） | jyucoeng 默认值 |
 | `net_tune_tcp_rmem_max` / `net_tune_tcp_wmem_max` | TCP 自动调优上限（默认 32MB） | 33554432 |
 | `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
+| `sub` | 测试版：`sub=1` 安装完成后启动订阅 HTTP 服务与临时隧道，输出订阅链接 | 关闭 |
+| `sub_port` | 订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
 
 ## WS-TLS + CDN（CF 证书方案，v1.2.4）
 
@@ -85,12 +87,28 @@ sbm           交互菜单（安装/添加/查看/删除/重启/状态/更新/�
 sbm rep|ins   环境变量一键安装（自动快照备份；rep 端口非法时直接拒绝，不动现有数据）
 sbm list      查看节点与分享链接
 sbm sub [文件] 输出 base64 订阅（不带参数打印到 stdout，带文件参数写入文件）
+sbm sub url   启动订阅 HTTP 服务+临时隧道并输出订阅链接
+sbm sub start|stop|status 管理订阅服务
 sbm delall    删除全部节点（含证书，自动快照）
 sbm restore   从最近一次快照恢复节点
 sbm un        卸载
 ```
 
 分享链接默认使用 IPv4；菜单「9. 全局设置」可切换 `v4 / v6 / auto`（仅双栈机器需要调整）。
+
+## 订阅链接（v1.7.0-test1 测试版）
+
+`sub=1` 安装时会在本机 `127.0.0.1:18080` 启动静态订阅服务，再用**第二个临时 Argo 隧道**把它暴露为：
+
+```text
+https://<random>.trycloudflare.com/<32位token>.txt
+```
+
+- 订阅内容是全部节点分享链接的 base64（标准订阅格式），不占用 NAT 机的公网端口；
+- 公网入口是 Cloudflare 443，适合只有 SSH/少量 TCP/UDP 端口的 NAT 机；
+- 临时隧道域名在 cloudflared 重启后会变化，用 `sbm sub url` 获取最新链接；
+- 相关命令：`sbm sub url`、`sbm sub status`、`sbm sub stop`；
+- 订阅 token 保存在 `/usr/local/etc/singbox-manager/sub/token`（600），路径不可猜。
 
 ## MTProxy（Go mtg，独立脚本）
 

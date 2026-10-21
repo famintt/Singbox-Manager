@@ -349,6 +349,12 @@ assert_eval_true "list 链接单独顶格一行" 'printf "%s\n" "${_list_out}" |
 assert_eval_false "list 不再使用 链接: 同行前缀" 'printf "%s\n" "${_list_out}" | grep -q "链接: "'
 assert_eval_true "list 名称行保留序号/协议/端口" 'printf "%s\n" "${_list_out}" | grep -q "^1\..* | .* | 端口: "'
 
+# --- 订阅链接（测试版）：token / base64 内容 / 开关 ---
+assert_eval_false "sub 默认关闭" 'unset sub; unset sub_enabled; sub_enabled'
+assert_eval_true "sub token 为 32 位 hex" '[[ "$(sub_token)" =~ ^[0-9a-f]{32}$ ]]'
+assert_eval_true "sub 订阅文件可生成" 'sub_build_file'
+assert_eval_true "sub 内容可 base64 解出节点链接" 'base64 -d <"$(sub_file)" | grep -q "^vless://"'
+
 # --- PID 文件严格校验（审查 F-03） ---
 printf 'abc\n' >"${RUNTIME_DIR}/bad.pid"
 assert_eval_false "非数字 PID 被拒绝" 'read_pid_file "${RUNTIME_DIR}/bad.pid"'

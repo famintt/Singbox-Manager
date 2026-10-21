@@ -38,7 +38,13 @@ main() {
     ;;
   sub)
     require_root
-    sub_command "${2:-}"
+    case "${2:-}" in
+    url | link) sub_url ;;
+    start) sub_start ;;
+    stop) sub_stop ;;
+    status) sub_status ;;
+    *) sub_command "${2:-}" ;;
+    esac
     ;;
   delall)
     require_root

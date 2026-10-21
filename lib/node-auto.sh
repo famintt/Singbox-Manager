@@ -562,6 +562,14 @@ auto_install() {
   # 隧道启动失败（如临时域名等待超时）不应判定整次安装失败
   restart_all_argo_nodes || print_warn "部分 Argo 隧道启动失败，稍后可用 sbm list 重查域名。"
   cleanup_unused_cloudflared || true
+
+  case "$(env_var "sub")" in
+  1 | on | yes | true) set_setting "sub_enabled" "1" || true ;;
+  esac
+  if sub_enabled; then
+    sub_start || print_warn "订阅链接启动失败，可稍后在菜单/命令行重试。"
+  fi
+
   sanitize_permissions
   release_lock
 
@@ -569,7 +577,10 @@ auto_install() {
   print_ok "一键安装完成：新增 ${added} 个节点，失败 ${failed} 个。"
   echo
   print_node_list
-  echo
+  if [ -s "$(sub_url_file)" ]; then
+    echo "订阅链接：$(cat "$(sub_url_file)")"
+    echo
+  fi
   if [ "${failed}" -gt 0 ]; then
     exit 1
   fi

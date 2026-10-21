@@ -375,6 +375,7 @@ reconcile_state || true
 ensure_singbox
 reapply_net_tune_qdisc || true
 ensure_argo_nodes
+ensure_sub || true
 write_metrics_line
 sanitize_permissions
 release_lock

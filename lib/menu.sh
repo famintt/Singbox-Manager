@@ -175,6 +175,10 @@ print_cli_usage() {
   ins        追加式一键安装：备份后保留已有节点，按环境变量追加节点并启动
   list       查看节点与分享链接
   sub [文件] 输出 base64 订阅内容（不带文件参数打印到 stdout，带则写入文件）
+  sub url    启动订阅 HTTP 服务+临时隧道并输出订阅链接
+  sub start  启动订阅服务（配合环境变量 sub=1 使用）
+  sub stop   停止订阅 HTTP/隧道进程
+  sub status 查看订阅服务状态
   delall     删除全部节点（含证书）并重启服务
   restore    从最近一次状态备份恢复节点
   un         卸载本项目
