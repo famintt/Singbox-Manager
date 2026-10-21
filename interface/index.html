@@ -250,7 +250,17 @@
       </section>
 
       <section class="card">
-        <h2>⑤ VLESS+WS+CDN <span class="tip">填写 wspt 端口即启用（CDN 中转）</span></h2>
+        <h2>⑤ VLESS+WS+CDN <span class="tip">填写 wspt 端口即启用；可切换 CDN 中转/直连</span></h2>
+        <div class="row">
+          <label>启用 CDN <span class="pill">ws_mode</span></label>
+          <div class="ctl">
+            <select id="ws-mode" class="has-hint">
+              <option value="cdn" selected>启用 CDN（Cloudflare 中转）</option>
+              <option value="direct">不启用 CDN（WS-TLS 直连）</option>
+            </select>
+            <span class="hint-inline">选择后再填域名/证书</span>
+          </div>
+        </div>
         <div class="row">
           <label>VLESS-WS-TLS 端口 <span class="pill">wspt</span></label>
           <div class="ctl">
@@ -655,20 +665,22 @@
     strEnv('dns_servers', 'dns_servers', envs);
     // SNI 与 WS
     strEnv('vl_sni', 'vl_sni', envs);
-    // WS-TLS（仅 CDN 中转，ws_cdn 设计 v0.3.0）：仅在启用 wspt 时下发
+    // WS-TLS：wspt 启用；ws-mode 控制 CDN 中转或直连
     if (val('wspt')) {
-      envs.push(['ws_mode', "'cdn'"]);
-      strEnv('cdn_host', 'cdn_host', envs);
-      strEnv('cdn_port', 'cdn_port', envs);
-      strEnv('ws_cdn_sni', 'ws_cdn_sni', envs);
-      // CF 证书方案：始终下发 cert='custom' + 粘贴的证书内容（配 Cloudflare SSL=Full(Strict)），
-      // 供宿主上全部 TLS 协议使用
-      envs.push(['cert', "'custom'"]);
-      var certPem = val('ws_cert_content') || '';
-      var keyPem = val('ws_key_content') || '';
-      if (certPem && keyPem) {
-        envs.push(['cert_b64', qv(b64(certPem))]);
-        envs.push(['key_b64', qv(b64(keyPem))]);
+      var wsMode = val('ws-mode') || 'cdn';
+      envs.push(['ws_mode', qv(wsMode)]);
+      if (wsMode === 'cdn') {
+        strEnv('cdn_host', 'cdn_host', envs);
+        strEnv('cdn_port', 'cdn_port', envs);
+        strEnv('ws_cdn_sni', 'ws_cdn_sni', envs);
+        // CF 证书方案：CDN 模式下下发 cert='custom' + 粘贴的证书内容
+        envs.push(['cert', "'custom'"]);
+        var certPem = val('ws_cert_content') || '';
+        var keyPem = val('ws_key_content') || '';
+        if (certPem && keyPem) {
+          envs.push(['cert_b64', qv(b64(certPem))]);
+          envs.push(['key_b64', qv(b64(keyPem))]);
+        }
       }
     }
     strEnv('tu_sni', 'tu_sni', envs);
@@ -702,6 +714,12 @@
     $id('argo_pt').disabled = !on;
   }
   function syncCert() { /* 证书/私钥行始终可编辑，不做锁定 */ }
+  function syncWs() {
+    var on = val('ws-mode') === 'cdn';
+    ['cdn_host', 'cdn_port', 'ws_cdn_sni', 'ws_cert_content', 'ws_key_content'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+  }
   function syncForm() {
     var form = val('cmd-form') || 'install';
     $id('dl').disabled = form === 'sbm';
@@ -710,7 +728,7 @@
 
   /* ---------------- 事件绑定 ---------------- */
   document.addEventListener('input', function () { regen(); });
-  document.addEventListener('change', function () { syncArgo(); syncCert(); syncForm(); regen(); });
+  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncForm(); regen(); });
 
   $id('gen-uuid').addEventListener('click', function () { $id('uuid').value = genUuid(); regen(); });
   $id('gen-passwd').addEventListener('click', function () { $id('passwd').value = genPassword(); regen(); });
@@ -806,7 +824,7 @@
     });
   });
 
-syncArgo(); syncCert(); syncForm();
+syncArgo(); syncCert(); syncWs(); syncForm();
   regen();
 })();
 </script>
