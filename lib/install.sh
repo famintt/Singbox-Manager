@@ -433,6 +433,8 @@ uninstall_project() {
 
   stop_service || true
   sub_stop || true
+  socks5_whitelist_cleanup || true
+  if command_exists pkill; then pkill -x darkhttpd >/dev/null 2>&1 || true; fi
 
   if systemd_available; then
     systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true

@@ -352,12 +352,15 @@ service_state() {
 }
 
 socks5_whitelist_cleanup() {
-  local chain="SBM_SOCKS5_WL" ipt
+  local chain="SBM_SOCKS5_WL" ipt nums n
   command_exists iptables || return 0
   for ipt in iptables ip6tables; do
     command_exists "${ipt}" || continue
-    while "${ipt}" -S INPUT 2>/dev/null | grep -Fq -- "-j ${chain}"; do
-      "${ipt}" -D INPUT -j "${chain}" >/dev/null 2>&1 || break
+    # 按行号删除 INPUT 中跳转到本链的规则；规则包含 --dport 等参数时
+    # 不能用 "-D INPUT -j chain" 精确匹配，否则旧规则会残留。
+    nums="$("${ipt}" -L INPUT --line-numbers -n 2>/dev/null | awk -v c="${chain}" '$2 == c {print $1}' | sort -rn)"
+    for n in ${nums}; do
+      "${ipt}" -D INPUT "${n}" >/dev/null 2>&1 || true
     done
     "${ipt}" -F "${chain}" >/dev/null 2>&1 || true
     "${ipt}" -X "${chain}" >/dev/null 2>&1 || true
