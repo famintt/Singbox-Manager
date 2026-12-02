@@ -547,37 +547,86 @@
       </section>
 
       <section class="card">
-        <h2>⑧ 订阅设置 <span class="tip">可选；使用 sub-worker 固定订阅</span></h2>
+        <h2>⑧ 订阅设置 <span class="tip">可选；支持 sub-worker 或 Sub-Store</span></h2>
         <div class="row">
           <label>启用订阅 <span class="pill">sub</span></label>
           <div class="ctl">
             <select id="sub-mode" class="has-hint">
               <option value="" selected>不启用固定订阅</option>
-              <option value="on">启用 Worker 固定订阅</option>
+              <option value="worker">启用 Worker 固定订阅</option>
+              <option value="substore">启用 Sub-Store 直报</option>
             </select>
-            <span class="hint-inline">选择后再填域名和 TOKEN</span>
+            <span class="hint-inline">选择后再填后端地址和密钥</span>
           </div>
         </div>
         <div id="sub-extra" style="display:none">
         <div class="row">
-          <label>订阅域名 <span class="pill">sub_domain</span></label>
-          <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com 或 https://xxx.workers.dev">
+          <label><span id="sub-domain-label">订阅域名</span> <span class="pill">sub_domain</span></label>
+          <input type="text" id="sub-domain" placeholder="如 https://sbsub.example.com">
         </div>
         <div class="row">
-          <label>订阅密钥 <span class="pill">sub_token</span></label>
+          <label><span id="sub-token-label">订阅密钥</span> <span class="pill">sub_token</span></label>
           <input type="text" id="sub-token" placeholder="sub-worker 的 TOKEN（建议 UUID）">
         </div>
-        <div class="row">
+        <div class="row" id="sub-worker-only">
           <label>订阅读取密钥 <span class="pill">sub_read_token</span> <span class="hint-inline">可选，最小权限</span></label>
           <input type="text" id="sub-read-token" placeholder="只读密钥；留空则与订阅密钥相同">
         </div>
+        <div id="sub-store-only" style="display:none">
+          <div class="row">
+            <label>订阅机器名 <span class="pill">sub_machine</span> <span class="hint-inline">可选</span></label>
+            <input type="text" id="sub-machine" placeholder="留空使用节点名/主机名">
+          </div>
+          <div class="row">
+            <label>共享订阅模式 <span class="pill">sub_shared</span></label>
+            <div class="ctl">
+              <input type="checkbox" id="sub-shared">
+              <span class="hint-inline">勾选后所有机器写入同一个 Sub-Store 订阅</span>
+            </div>
+          </div>
+          <div class="row" id="sub-shared-row" style="display:none">
+            <label>共享订阅名 <span class="pill">sub_shared_name</span></label>
+            <input type="text" id="sub-shared-name" placeholder="如 sbm-shared">
+          </div>
+          <div class="row">
+            <label>组合订阅/分组 <span class="pill">sub_collection</span> <span class="hint-inline">可选</span></label>
+            <input type="text" id="sub-collection" placeholder="Sub-Store 组合订阅名称">
+          </div>
+          <div class="row">
+            <label>上报目标 <span class="pill">sub_target</span></label>
+            <div class="ctl">
+              <select id="sub-target">
+                <option value="SingBox" selected>SingBox</option>
+                <option value="ClashMeta">ClashMeta</option>
+                <option value="JSON">JSON</option>
+              </select>
+            </div>
+          </div>
+          <div class="row">
+            <label>API 类型 <span class="pill">sub_api</span></label>
+            <div class="ctl">
+              <select id="sub-api">
+                <option value="official" selected>官方 Sub-Store (/api/sub)</option>
+                <option value="cloudflare">Cloudflare Native (/api/sources)</option>
+              </select>
+            </div>
+          </div>
+          <p class="note">
+            Sub-Store 地址填后端根地址（如 <code>https://substore.example.com</code>）；
+            密钥可选，填写后作为 Bearer Token 发送。官方版使用 <code>/api/sub</code>，
+            Cloudflare Native 版使用 <code>/api/sources</code> 和自动生成的下载链接。
+            上报内容为节点明文链接，写入前会先读取远端并合并，不会覆盖同订阅里的其它机器。
+          </p>
+        </div>
+        <div id="sub-worker-note">
         <p class="note">
           需先部署
           <a href="https://github.com/famintt/sub-worker" target="_blank" rel="noopener">sub-worker</a>：
           创建 KV 绑定 <code>SUBS</code>，设置 Secret <code>TOKEN</code>，再把 Worker 域名和同一个 TOKEN 填到上面两行。
-          两项都填写后才会启用 Worker 订阅；留空则使用原临时订阅模式。
+          两项都填写后才会启用 Worker 订阅。
           <a href="https://guide.1733.dpdns.org/" target="_blank" rel="noopener">📖 图文教程（15 分钟）</a>
         </p>
+        </div>
         </div>
       </section>
 
@@ -854,13 +903,31 @@
     var subDomain = val('sub-domain');
     var subToken = val('sub-token');
     var subReadToken = val('sub-read-token');
-    if (val('sub-mode') === 'on' && subDomain && subToken) {
+    var subMode = val('sub-mode');
+    if (subMode === 'worker' && subDomain && subToken) {
       envs.push(['sub', "'1'"]);
       envs.push(['sub_mode', "'worker'"]);
       envs.push(['sub_domain', qv(subDomain)]);
       envs.push(['sub_token', qv(subToken)]);
       // A05：读取方只拿 sub_read_token，泄露它不能改写/删除机器记录。
       if (subReadToken) envs.push(['sub_read_token', qv(subReadToken)]);
+    } else if (subMode === 'substore' && subDomain) {
+      envs.push(['sub', "'1'"]);
+      envs.push(['sub_mode', "'substore'"]);
+      envs.push(['sub_domain', qv(subDomain)]);
+      if (subToken) envs.push(['sub_token', qv(subToken)]);
+      var subMachine = val('sub-machine');
+      if (subMachine) envs.push(['sub_machine', qv(subMachine)]);
+      var subShared = $id('sub-shared') && $id('sub-shared').checked;
+      if (subShared) {
+        envs.push(['sub_shared', "'1'"]);
+        var sharedName = val('sub-shared-name');
+        if (sharedName) envs.push(['sub_shared_name', qv(sharedName)]);
+      }
+      var subCollection = val('sub-collection');
+      if (subCollection) envs.push(['sub_collection', qv(subCollection)]);
+      envs.push(['sub_api', qv(val('sub-api') || 'official')]);
+      envs.push(['sub_target', qv(val('sub-target') || 'SingBox')]);
     }
     return wrapCmd(envs, tail);
   }
@@ -926,11 +993,36 @@
     var box = $id('advanced-net-extra'); if (box) box.style.display = on ? '' : 'none';
   }
   function syncSub() {
-    var on = val('sub-mode') === 'on';
+    var mode = val('sub-mode') || '';
+    var on = mode !== '';
+    var isStore = mode === 'substore';
     ['sub-domain', 'sub-token'].forEach(function (id) {
       var el = $id(id); if (el) el.disabled = !on;
     });
     var box = $id('sub-extra'); if (box) box.style.display = on ? '' : 'none';
+    var workerBox = $id('sub-worker-only');
+    if (workerBox) workerBox.style.display = isStore ? 'none' : '';
+    var workerNote = $id('sub-worker-note');
+    if (workerNote) workerNote.style.display = isStore ? 'none' : '';
+    var storeBox = $id('sub-store-only');
+    if (storeBox) storeBox.style.display = isStore ? '' : 'none';
+    var domainLabel = $id('sub-domain-label');
+    if (domainLabel) domainLabel.textContent = isStore ? 'Sub-Store 后端地址' : '订阅域名';
+    var tokenLabel = $id('sub-token-label');
+    if (tokenLabel) tokenLabel.textContent = isStore ? 'Sub-Store 密钥（可选）' : '订阅密钥';
+    var domain = $id('sub-domain');
+    if (domain) domain.placeholder = isStore ? '如 https://substore.example.com' : '如 https://sbsub.example.com 或 https://xxx.workers.dev';
+    var token = $id('sub-token');
+    if (token) token.placeholder = isStore ? 'Sub-Store API Token（可选）' : 'sub-worker 的 TOKEN（建议 UUID）';
+    var shared = $id('sub-shared');
+    var sharedRow = $id('sub-shared-row');
+    if (sharedRow) sharedRow.style.display = shared && shared.checked ? '' : 'none';
+    if (storeBox) {
+      ['sub-machine', 'sub-collection', 'sub-target'].forEach(function (id) {
+        var el = $id(id); if (el) el.disabled = !isStore;
+      });
+      if (shared) shared.disabled = !isStore;
+    }
   }
   function syncAction() {
     var install = val('cmd-form') === 'install';

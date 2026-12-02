@@ -739,21 +739,33 @@ auto_install() {
   case "$(env_var "sub")" in
   1 | on | yes | true) set_setting "sub_enabled" "1" || true ;;
   esac
-  # BUG-07：未显式传 sub_mode 时不得把已有 worker 配置覆写成 temp（重装一次
-  # 就丢掉固定订阅域名），仅在显式传入时切换模式。
-  case "$(env_var "sub_mode")" in
-  worker)
-    set_setting "sub_mode" "worker" || true
-    set_setting "sub_domain" "$(env_var "sub_domain")" || true
-    set_setting "sub_token" "$(env_var "sub_token")" || true
-    [ -n "$(env_var "sub_report_token")" ] && set_setting "sub_report_token" "$(env_var "sub_report_token")" || true
-    [ -n "$(env_var "sub_read_token")" ] && set_setting "sub_read_token" "$(env_var "sub_read_token")" || true
-    set_setting "sub_machine" "$(env_var "sub_machine")" || true
-    ;;
-  temp) set_setting "sub_mode" "temp" || true ;;
-  "") ;;
-  *) set_setting "sub_mode" "temp" || true ;;
-  esac
+  # BUG-07：未显式传 sub_mode 时不得把已有 worker/substore 配置覆写成 temp
+  # （重装一次就丢掉固定订阅域名），仅在显式传入时切换模式。
+  if [ -n "$(env_var "sub_mode")" ]; then
+    case "$(env_var "sub_mode")" in
+    worker)
+      set_setting "sub_mode" "worker" || true
+      set_setting "sub_domain" "$(env_var "sub_domain")" || true
+      set_setting "sub_token" "$(env_var "sub_token")" || true
+      [ -n "$(env_var "sub_report_token")" ] && set_setting "sub_report_token" "$(env_var "sub_report_token")" || true
+      [ -n "$(env_var "sub_read_token")" ] && set_setting "sub_read_token" "$(env_var "sub_read_token")" || true
+      set_setting "sub_machine" "$(env_var "sub_machine")" || true
+      ;;
+    substore)
+      set_setting "sub_mode" "substore" || true
+      set_setting "sub_domain" "$(env_var "sub_domain")" || true
+      set_setting "sub_token" "$(env_var "sub_token")" || true
+      set_setting "sub_machine" "$(env_var "sub_machine")" || true
+      set_setting "sub_collection" "$(env_var "sub_collection")" || true
+      set_setting "sub_api" "$(env_var "sub_api")" || true
+      set_setting "sub_target" "$(env_var "sub_target")" || true
+      set_setting "sub_shared" "$(env_var "sub_shared")" || true
+      set_setting "sub_shared_name" "$(env_var "sub_shared_name")" || true
+      ;;
+    temp) set_setting "sub_mode" "temp" || true ;;
+    *) set_setting "sub_mode" "temp" || true ;;
+    esac
+  fi
   if sub_enabled; then
     sub_start || print_warn "订阅链接启动失败，可稍后在菜单/命令行重试。"
   fi

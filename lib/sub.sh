@@ -30,7 +30,7 @@ sub_mode() {
   local mode
   mode="$(manager_env_or_setting "sub_mode" "temp")"
   case "${mode}" in
-  worker | temp) printf '%s' "${mode}" ;;
+  worker | substore | temp) printf '%s' "${mode}" ;;
   *) printf 'temp' ;;
   esac
 }
@@ -357,6 +357,11 @@ sub_start() {
     sub_report || return 1
     return 0
   fi
+  if [ "$(sub_mode)" = "substore" ]; then
+    # 上报/校验失败时清掉旧链接，避免把其它模式遗留地址当成当前结果。
+    if ! sub_report_substore; then rm -f -- "$(sub_url_file)"; return 1; fi
+    return 0
+  fi
   sub_http_start || return 1
   sub_tunnel_start || return 1
   if [ -s "$(sub_url_file)" ]; then
@@ -380,7 +385,7 @@ sub_stop() {
 }
 
 sub_url() {
-  if [ "$(sub_mode)" = "worker" ]; then
+  if [ "$(sub_mode)" = "substore" ] || [ "$(sub_mode)" = "worker" ]; then
     if [ ! -s "$(sub_url_file)" ]; then
       sub_start >/dev/null 2>&1 || {
         print_err "订阅链接生成失败。"
@@ -410,6 +415,16 @@ sub_status() {
     echo "订阅链接：${url:-未生成}"
     return 0
   fi
+  if [ "$(sub_mode)" = "substore" ]; then
+    echo "Sub-Store 后端：$(substore_base 2>/dev/null || echo 未配置)"
+    echo "订阅机器：$(sub_machine)"
+    local collection
+    collection="$(substore_collection)"
+    if [ -n "${collection}" ]; then echo "组合订阅（分组）：${collection}"; fi
+    echo "上报目标：$(substore_target)"
+    echo "订阅链接：${url:-未生成}"
+    return 0
+  fi
   echo "HTTP 端口：127.0.0.1:$(sub_local_port)"
   echo "HTTP 进程：$([ -n "$(read_pid_file "$(sub_http_pid_file)" 2>/dev/null || true)" ] && echo running || echo stopped)"
   echo "隧道进程：$([ -n "$(read_pid_file "$(sub_tunnel_pid_file)" 2>/dev/null || true)" ] && echo running || echo stopped)"
@@ -431,6 +446,15 @@ ensure_sub() {
     # 首次安装或上次上报失败时没有 sub_links_hash，会强制补报一次。
     if [ ! -s "$(sub_url_file)" ] || [ -z "${links_hash}" ] || [ "${links_hash}" != "$(get_setting "sub_links_hash" "")" ]; then
       sub_report || return 1
+    fi
+    return 0
+  fi
+  if [ "$(sub_mode)" = "substore" ]; then
+    local links_hash
+    links_hash="$(sub_content_hash "$(sub_links_file)" 2>/dev/null || true)"
+    # 以 links.txt 为唯一变化判断源；内容没变就不重复写 Sub-Store。
+    if [ ! -s "$(sub_url_file)" ] || [ -z "${links_hash}" ] || [ "${links_hash}" != "$(get_setting "sub_links_hash" "")" ]; then
+      sub_report_substore || return 1
     fi
     return 0
   fi

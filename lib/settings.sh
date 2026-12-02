@@ -6,8 +6,10 @@ umask 077
 get_setting() {
   local key="$1"
   local default="${2:-}"
-  local value
-  value="$(jq -r --arg key "$key" '.[$key] // empty' "${SETTING_FILE}" 2>/dev/null | tr -d '\r')"
+  local value=""
+  if [ -r "${SETTING_FILE}" ]; then
+    value="$(jq -r --arg key "$key" '.[$key] // empty' "${SETTING_FILE}" 2>/dev/null | tr -d '\r')" || value=""
+  fi
   printf '%s' "${value:-${default}}"
 }
 

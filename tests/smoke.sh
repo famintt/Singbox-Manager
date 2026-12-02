@@ -67,13 +67,20 @@ esac
 source "${ROOT_DIR}/sb.sh"
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.0.1" "v2.0.1" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.0.2" "v2.0.2" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 VLESS+XUDP+Reality 标签" 'grep -q "VLESS+XUDP+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_false "UI 不再暴露 XUDP 安全层选项" 'grep -q "vx_security" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 证书默认自签" 'grep -q '\''id="ws_cert_mode"'\'' "${ROOT_DIR}/interface/index.html" && grep -q '\''value="self" selected'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 自定义证书默认隐藏" 'grep -q '\''id="ws-custom-cert" style="display:none"'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 端口标明源站回源" 'grep -q "源站回源端口（TLS）" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 提供 Sub-Store 模式" 'grep -q '\''value="substore"'\'' "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 提供 Sub-Store 共享字段" 'grep -q '\''id="sub-shared"'\'' "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 提供 Sub-Store API 类型" 'grep -q '\''id="sub-api"'\'' "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 构建产物包含 substore" 'grep -q "substore" "${ROOT_DIR}/interface/worker.js"'
+assert_eq "substore_api 默认 official" "official" "$(substore_api)"
+assert_eq "native target SingBox" "sing-box" "$(substore_native_target)"
+( export sub_target=ClashMeta; assert_eq "native target ClashMeta" "mihomo" "$(substore_native_target)" )
 
 # --- 模块分组索引（对应 docs/ARCHITECTURE.md 的 lib/*.sh 分层） ---
 # env       : 前置检查/陷阱（隐含：sb.sh 加载即验证）；normalize_input 依赖的变量
@@ -145,7 +152,7 @@ assert_eval_false "is_ip_address 越界八位组" 'is_ip_address 1.2.3.999'
 assert_eval_false "is_ip_address 多重 ::" 'is_ip_address ::::'
 assert_eval_true "is_private_ip 10段" 'is_private_ip 10.0.0.1'
 assert_eval_true "is_private_ip 172.16段" 'is_private_ip 172.16.0.1'
-assert_eval_false "is_private_ip 172.32段" 'is_private_ip 172.32.0.1'
+assert_eval_false "is_private_ip 172.32段" 'is_private_ip 172.32.0.2'
 assert_eval_false "is_private_ip 公网" 'is_private_ip 8.8.8.8'
 assert_eq "wrap_host IPv6 加括号" "[::1]" "$(wrap_host "::1")"
 assert_eq "wrap_host IPv4 原样" "1.2.3.4" "$(wrap_host "1.2.3.4")"
@@ -448,6 +455,47 @@ assert_eq "sub_read_token 独立生效" "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "$(su
 assert_eq "单 sub_token 时读写共用" "cccccccccccccccccccccccccccccccc" "$(sub_token=cccccccccccccccccccccccccccccccc sub_read_token)"
 assert_eval_true "sub_token_is_split 识别读写分离" 'sub_report_token=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa sub_read_token=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb sub_token_is_split'
 assert_eval_false "sub_token_is_split 单 token 为假" 'sub_token=cccccccccccccccccccccccccccccccc sub_token_is_split'
+
+# --- Sub-Store（sub_mode=substore）：模式、URL、目标、共享名与合并 ---
+assert_eq "sub_mode substore" "substore" "$(sub_mode=substore; sub_mode)"
+assert_eq "substore_base 补 https 去尾斜杠" "https://sub.example.com" "$(sub_domain=sub.example.com/; substore_base)"
+assert_eq "substore_target 默认 SingBox" "SingBox" "$(unset -v sub_target; substore_target)"
+assert_eq "substore_target 可覆盖" "ClashMeta" "$(sub_target=ClashMeta; substore_target)"
+assert_eq "substore_shared_name 回退机器名" "my-node" "$(unset -v sub_shared_name; sub_machine=my-node; substore_shared_name)"
+assert_eq "substore_shared_name 显式优先" "shared" "$(sub_shared_name=shared; sub_machine=my-node; substore_shared_name)"
+
+_sub_valid="${TEST_ROOT}/sub-valid.json"
+printf '%s
+' '{"status":"success","data":{"source":"local","name":"demo","content":"vless://x\n"}}' >"${_sub_valid}"
+assert_eval_true "sub_remote_content 接受 local envelope" 'sub_remote_content "$_sub_valid" demo | grep -qx "vless://x"'
+_sub_remote="${TEST_ROOT}/sub-remote.json"
+printf '%s
+' '{"status":"success","data":{"source":"remote","name":"demo","content":"vless://x\n"}}' >"${_sub_remote}"
+assert_eval_false "sub_remote_content 拒绝非 local" 'sub_remote_content "$_sub_remote" demo'
+_sub_list="${TEST_ROOT}/sub-list.json"
+printf '%s
+' '{"status":"success","data":[{"name":"demo"}]}' >"${_sub_list}"
+assert_eval_true "sub_subscription_exists 识别存在" 'sub_subscription_exists "$_sub_list" demo'
+assert_eval_false "sub_subscription_exists 识别不存在" 'sub_subscription_exists "$_sub_list" missing'
+
+_sub_remote_nodes="${TEST_ROOT}/sub-remote-nodes.txt"
+_sub_local_nodes="${TEST_ROOT}/sub-local-nodes.txt"
+_sub_previous_nodes="${TEST_ROOT}/sub-previous-nodes.txt"
+cat >"${_sub_remote_nodes}" <<'EOF'
+vless://22222222-2222-2222-2222-222222222222@198.51.100.20:443?security=reality&type=tcp#other-Reality
+vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&type=tcp#old-local
+EOF
+cat >"${_sub_local_nodes}" <<'EOF'
+vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&type=tcp#new-local
+EOF
+cat >"${_sub_previous_nodes}" <<'EOF'
+vless://11111111-1111-1111-1111-111111111111@198.51.100.10:443?security=reality&type=tcp#old-local
+EOF
+_sub_merged="${TEST_ROOT}/sub-merged.txt"
+assert_eval_true "sub_merge_lines 成功" 'sub_merge_lines "$_sub_remote_nodes" "$_sub_local_nodes" "$_sub_previous_nodes" >"$_sub_merged"'
+assert_eval_true "sub_merge_lines 保留他机" 'grep -q "other-Reality" "$_sub_merged"'
+assert_eval_true "sub_merge_lines 替换本机旧行" 'grep -q "new-local" "$_sub_merged" && ! grep -q "old-local" "$_sub_merged"'
+assert_eq "sub_merge_lines 结果两行" "2" "$(wc -l <"$_sub_merged" | tr -d ' ')"
 
 # --- PID 文件严格校验（审查 F-03） ---
 printf 'abc\n' >"${RUNTIME_DIR}/bad.pid"

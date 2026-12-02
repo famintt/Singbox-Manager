@@ -58,16 +58,21 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `net_tune_buffer_mb` | 可选：强制 TCP 缓冲 MB；不填时按内存自动（<256MB=16，>=256MB=32） | 自动 |
 | `net_tune_tcp_limit_output_bytes` | 单次发送配额（默认 4MB） | 4194304 |
 | `auto_fw` | 一键安装后自动放行节点端口（ufw/firewalld/iptables；`/etc/iptables` 存在时顺带持久化 rules.v4）；`0/off/no` 关闭 | 开启 |
-| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 上报到 sub-worker | 关闭 |
-| `sub_mode` | 订阅模式：`worker`（固定 Worker，推荐）或 `temp`（临时隧道，兼容旧用法） | `temp` |
-| `sub_domain` | sub-worker 域名，如 `https://sbsub.example.com` | 空 |
-| `sub_token` | sub-worker 的 `TOKEN`，上报和读取共用 | 空 |
+| `sub` | `sub=1` 启用订阅生成；配合 `sub_mode=worker` 或 `sub_mode=substore` | 关闭 |
+| `sub_mode` | 订阅模式：`worker`（固定 Worker）、`substore`（Sub-Store 直报）或 `temp`（临时隧道，兼容旧用法） | `temp` |
+| `sub_domain` | sub-worker 域名，或 Sub-Store 后端根地址（如 `https://substore.example.com`） | 空 |
+| `sub_token` | sub-worker 的 `TOKEN`；Sub-Store 模式下为可选 Bearer Token | 空 |
+| `sub_api` | Sub-Store API 类型：`official`（`/api/sub/:name`）或 `cloudflare`（Cloudflare-native `/api/sources/:name`） | `official` |
+| `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON` | `SingBox` |
+| `sub_machine` | 订阅机器名/slug，默认取 `name` 或主机名并转小写 | 自动 |
+| `sub_shared` | Sub-Store 共享订阅模式；`1` 时所有机器写同一个订阅 | 关闭 |
+| `sub_shared_name` | 共享订阅名；留空回退 `sub_machine` | 空 |
+| `sub_collection` | Sub-Store 组合订阅/分组名（可选，仅状态展示与外部编排使用） | 空 |
 | `server_ip` | 分享链接使用的服务器 IP；默认自动探测 | 自动 |
 | `direct_host` | 直连协议链接显示的域名，优先于 server_ip/public_ip | 空 |
 | `reality_private` / `reality_public` | 固定 Reality 密钥对（必须成对提供） | 自动生成 |
 | `socks5_wl_flag` / `socks5_ips` | Socks5 源地址白名单（iptables；逗号分隔 IP/CIDR） | 关闭 / 空 |
 | `debug_flag` | 调试日志开关（1=debug） | 0 |
-| `sub_machine` | Worker 中的机器 slug，默认取 `name` 或主机名并转小写 | 自动 |
 | `sub_port` | 临时订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
 
 ## VLESS+XUDP+Reality（主线）
@@ -121,7 +126,32 @@ sbm un        卸载
 
 ## 订阅设置（v2.0.0）
 
-推荐使用固定 Worker 订阅：管理器生成全部节点链接的 base64，上报到 [sub-worker](https://github.com/famintt/sub-worker)，客户端使用固定域名；服务器重启后订阅 URL 不变。
+支持三种模式：固定 Worker、Sub-Store 直报、临时隧道。推荐固定 Worker 或 Sub-Store；两者都使用固定后端，服务器重启后订阅 URL 不变。
+
+### Sub-Store 直报
+
+管理器把 `sub/links.txt` 明文节点链接直接写入 Sub-Store 的 local 订阅，并输出 Sub-Store 下载地址：
+
+```bash
+sub=1 \
+sub_mode=substore \
+sub_domain='https://substore.example.com' \
+sub_token='<Sub-Store API Token，可选>' \
+sub_machine='my-node' \
+sub_api='official' \
+sub_target='SingBox' \
+bash <(curl -fsSL .../install.sh) rep
+```
+
+- `sub_domain` 填 Sub-Store 后端根地址，不要带 `/api` 或 `/download`；
+- `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_token` 可选；填写后作为 `Authorization: Bearer` 发送；
+- `sub_shared=1` 时写入共享订阅，订阅名由 `sub_shared_name` 指定；不设置则每台机器写自己的 `sub_machine` 订阅；
+- 写入前会 `GET /api/sub/<name>`，按“他机行保留、同端点本机行替换”合并；写入后再 `GET` 三次校验完整内容，失败不会记录成功状态；
+- 订阅地址形如 `https://substore.example.com/download/<name>?target=SingBox`；
+- 需要 Sub-Store 后端可被 VPS 访问；Sub-Store 侧的下载/组合订阅配置由你在 Sub-Store 管理端完成。
+
+### 固定 Worker
 
 管理器以 `sub/links.txt` 明文节点列表作为唯一变化判断源；该文件内容未变化时不会重复上报，`<token>.txt` 只是派生的 base64 上传缓存。
 
