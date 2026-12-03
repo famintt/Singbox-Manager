@@ -63,7 +63,7 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `sub_domain` | sub-worker 域名，或 Sub-Store 后端根地址（如 `https://substore.example.com`） | 空 |
 | `sub_token` | sub-worker 的 `TOKEN`；Sub-Store 模式下为可选 Bearer Token | 空 |
 | `sub_api` | Sub-Store API 类型：`official`（`/api/sub/:name`）或 `cloudflare`（Cloudflare-native `/api/sources/:name`） | `official` |
-| `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON` | `SingBox` |
+| `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON`，或 `auto`（下载链接不带 target，由后端按客户端 UA 自动选择） | `SingBox` |
 | `sub_machine` | 订阅机器名/slug，默认取 `name` 或主机名并转小写 | 自动 |
 | `sub_shared` | Sub-Store 共享订阅模式；`1` 时所有机器写同一个订阅 | 关闭 |
 | `sub_shared_name` | 共享订阅名；留空回退 `sub_machine` | 空 |
@@ -152,7 +152,8 @@ bash <(curl -fsSL .../install.sh) rep
 ```
 
 - `sub_domain` 填 Sub-Store 后端根地址，不要带 `/api` 或 `/download`；
-- `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_api=official` 使用官方 `/api/sub/:name`（官方生产器名区分大小写，`SingBox` 会归一成 `sing-box`，`ClashMeta` → `mihomo`）；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_target=auto` 时下载链接省略 `?target=`，官方后端按客户端 UA 返回 v2ray/Clash/sing-box 对应格式；
 - `sub_token` 可选；填写后作为 `Authorization: Bearer` 发送；
 - `sub_shared=1` 时写入共享订阅，订阅名由 `sub_shared_name` 指定；不设置则每台机器写自己的 `sub_machine` 订阅；
 - 写入前会 `GET /api/sub/<name>`，按“他机行保留、同端点本机行替换”合并；写入后再 `GET` 三次校验完整内容，失败不会记录成功状态；
