@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.1.2"
-PACKAGE_NAME="singbox-manager-v2.1.2.tar.gz"
+PROJECT_VERSION="v2.1.3"
+PACKAGE_NAME="singbox-manager-v2.1.3.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="27572dd38695d9f8548fcc79c0666b64d24eee20353bae359baf21d8caa90b77"
+PACKAGE_SHA256="249fd1ed397b0a69c5cd20fecd99f9230324a0b8be064388f60efea6da63d868"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；

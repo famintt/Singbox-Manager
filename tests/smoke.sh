@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.2" "v2.1.2" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.3" "v2.1.3" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 默认 Snell v6" 'grep -q '\''value="6" selected>v6'\'' "${ROOT_DIR}/interface/index.html"'

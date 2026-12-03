@@ -4,6 +4,10 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v2.1.3 版本号一致性修复
+
+v2.1.2 的标签与发布包内含 `VERSION=v2.1.2`，但仓库中的 `VERSION`、`sb.sh`、`mtp.sh` 仍停留在 2.1.1，导致 `tests/smoke.sh` 与 `scripts/check-version.sh` 失败，Release 也只上传了 bundle、缺 `install.sh`/`install.sh.sha256`/`checksums.txt`。本版只补齐版本号与发布资产，不改运行逻辑；代码内容与 v2.1.2 相同。
+
 ## v2.1.2 审计维护
 
 本版固定使用 **sing-box 1.14.0**，重点修复整版本回滚、重装信号恢复、服务健康失败状态、DNS 解析与持久化、订阅诊断及前端开关隔离。节点显示名继续保留输入的大小写和原始机器名。
