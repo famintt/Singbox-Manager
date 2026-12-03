@@ -11,7 +11,7 @@ if [ -z "${SBM_INSTALL_BOOTSTRAPPED:-}" ] && [ -z "${BASH_VERSION:-}" ]; then
 
   # 用不到的依赖也一并安装（sudo/unzip/vim 非本脚本必需，但便于用户在纯净系统上运维），
   # 包名全部硬编码为 alpine 官方命名，非 Alpine 发行版只提示不自动装。
-  MIN_PACKAGES="bash curl wget sudo unzip vim"
+  MIN_PACKAGES="bash curl wget sudo unzip vim util-linux"
 
   if has_cmd apk; then
     # 先更新索引再安装：纯净 Alpine 首次 apk add --no-cache 会因索引未初始化而失败，
@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.1.0"
-PACKAGE_NAME="singbox-manager-v2.1.0.tar.gz"
+PROJECT_VERSION="v2.1.1"
+PACKAGE_NAME="singbox-manager-v2.1.1.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="b11c0327a3bba149ad62378c8c8de982615ddb10e9e6092cfd8824e5dbd20175"
+PACKAGE_SHA256="fd14010fac2ed11c6a359d9d5603b837c1cb522ef06663c4f212e93243c7f501"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
@@ -62,12 +62,23 @@ cleanup_paths() {
     [ -n "${_p}" ] && rm -rf "${_p}" 2>/dev/null || true
   done
 }
-trap cleanup_paths EXIT
+installer_exit() {
+  local rc="$?"
+  trap - EXIT INT TERM
+  if [ -n "${_INSTALL_ROLLBACK_DIR:-}" ]; then
+    rollback_script_update || { echo "恢复失败，保留事务目录。" >&2; rc=1; }
+  fi
+  cleanup_paths
+  exit "$rc"
+}
+trap installer_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
-INSTALL_BIN="/usr/local/bin/sbm"
-MTP_BIN="/usr/local/bin/mtp"
-LIB_DIR="/usr/local/lib/singbox-manager"
-BASE_DIR="/usr/local/etc/singbox-manager"
+INSTALL_BIN="${INSTALL_BIN:-/usr/local/bin/sbm}"
+MTP_BIN="${MTP_BIN:-/usr/local/bin/mtp}"
+LIB_DIR="${LIB_DIR:-/usr/local/lib/singbox-manager}"
+BASE_DIR="${BASE_DIR:-/usr/local/etc/singbox-manager}"
 WATCHDOG_PATH="${BASE_DIR}/watchdog.sh"
 UPSTREAM_ENV="${LIB_DIR}/upstream.env"
 
@@ -112,50 +123,275 @@ verify_bundle() {
   fi
 }
 
+print_err() { echo "$*" >&2; }
+print_warn() { echo "$*" >&2; }
+command_exists() { command -v "$1" >/dev/null 2>&1; }
+sha256_matches() { [ "$(sha256_file "$1")" = "$2" ]; }
+install_atomic() {
+  local src="$1" dst="$2" mode="$3" tmp
+  tmp="${dst}.tmp.${BASHPID}"
+  if ! install -m "$mode" "$src" "$tmp" || ! mv -f -- "$tmp" "$dst"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# 文件逐项原子写入并非整代原子切换；持锁、完整快照和持久 ready 共同保护恢复。
+script_update_copy_path() {
+  local src="$1" dst="$2" item name tmp
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -d "$dst" ]; }; then
+      rm -rf -- "$dst" || return 1
+    fi
+    mkdir -p -- "$dst" || return 1
+    for item in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      [ -e "$item" ] || [ -L "$item" ] || continue
+      script_update_copy_path "$item" "$dst/${item##*/}" || return 1
+    done
+    # 精确恢复目录，移除新版本新增的模块，而非只覆盖旧文件。
+    for item in "$dst"/* "$dst"/.[!.]* "$dst"/..?*; do
+      [ -e "$item" ] || [ -L "$item" ] || continue
+      name="${item##*/}"
+      if [ ! -e "$src/$name" ] && [ ! -L "$src/$name" ]; then
+        rm -rf -- "$item" || return 1
+      fi
+    done
+    chmod "$(stat -c %a "$src")" "$dst" || return 1
+  else
+    mkdir -p -- "$(dirname "$dst")" || return 1
+    tmp="${dst}.restore.${BASHPID}"
+    rm -rf -- "$tmp" || return 1
+    cp -a -- "$src" "$tmp" || return 1
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then rm -rf -- "$dst" || return 1; fi
+    mv -f -- "$tmp" "$dst" || return 1
+  fi
+}
+
+begin_script_update_transaction() {
+  local txn="${BASE_DIR}/.script-update" key path fn failed=0
+  [ ! -e "$txn/ready" ] || { print_err "存在未恢复的脚本事务：$txn"; return 1; }
+  # 没有 ready 的目录不曾触及正式文件，可以安全丢弃后重新快照。
+  rm -rf -- "$txn" || return 1
+  install -d -m 700 "$txn/backup" || return 1
+  while IFS=$'\t' read -r key path; do
+    case "$path" in '' | / | *$'\t'* | *$'\n'*) failed=1; break ;; esac
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      cp -a -- "$path" "$txn/backup/$key" && : >"$txn/backup/$key.present" || { failed=1; break; }
+    else
+      : >"$txn/backup/$key.absent" || { failed=1; break; }
+    fi
+    printf '%s\t%s\n' "$key" "$path" >>"$txn/paths.tsv" || { failed=1; break; }
+  done <<EOF
+lib	${LIB_DIR}
+upstream	${UPSTREAM_ENV}
+watchdog	${WATCHDOG_TARGET:-${WATCHDOG_PATH:-${BASE_DIR}/watchdog.sh}}
+entry	${INSTALL_BIN}
+mtp	${MTP_BIN_PATH:-${MTP_BIN:-/usr/local/bin/mtp}}
+nodes	${NODES_FILE:-${BASE_DIR}/nodes.json}
+config	${CONFIG_FILE:-${BASE_DIR}/config.json}
+settings	${SETTING_FILE:-${BASE_DIR}/settings.json}
+secrets	${SECRETS_FILE:-${BASE_DIR}/secrets.json}
+certs	${CERT_DIR:-${BASE_DIR}/certs}
+core	${SINGBOX_BIN:-/usr/local/bin/sing-box}
+cloudflared	${CLOUDFLARED_BIN:-/usr/local/bin/cloudflared}
+systemd-service	${SYSTEMD_SERVICE_FILE:-/etc/systemd/system/singbox-manager.service}
+systemd-watchdog	${SYSTEMD_WATCHDOG_SERVICE_FILE:-/etc/systemd/system/singbox-manager-watchdog.service}
+systemd-timer	${SYSTEMD_WATCHDOG_TIMER_FILE:-/etc/systemd/system/singbox-manager-watchdog.timer}
+openrc-service	${OPENRC_SERVICE_FILE:-/etc/init.d/singbox-manager}
+EOF
+  if [ "$failed" = 0 ] && declare -F capture_service_runtime_state >/dev/null 2>&1; then
+    capture_service_runtime_state "$txn" && : >"$txn/runtime-managed" || failed=1
+  fi
+  if [ "$failed" = 0 ]; then
+    if [ -f "$txn/runtime-managed" ]; then
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
+    else
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
+    fi
+    sha256_file "$txn/snapshot.tar" >"$txn/snapshot.sha256" || failed=1
+    sha256_matches "$txn/snapshot.tar" "$(cat "$txn/snapshot.sha256")" || failed=1
+  fi
+  if [ "$failed" != 0 ]; then
+    rm -rf -- "$txn"
+    print_err "完整快照失败，正式文件未改动。"
+    return 1
+  fi
+  # 旧库可能没有恢复接口，持久保存本次恢复所需的全部函数。
+  : >"$txn/recovery-functions.sh" || return 1
+  for fn in script_update_copy_path rollback_script_update recover_script_update_transaction commit_script_update_transaction sha256_file sha256_matches command_exists print_ok print_warn print_err print_info fatal lock_process_identity lock_fallback_owner_alive try_acquire_fallback_lock reclaim_dead_fallback_lock try_acquire_lock acquire_lock lock_owned_by_self release_lock service_is_running argo_node_is_running capture_service_runtime_state restore_service_runtime_state; do
+    if declare -F "$fn" >/dev/null 2>&1; then
+      declare -f "$fn" >>"$txn/recovery-functions.sh" || return 1
+    fi
+  done
+  # 独立安装器也能恢复运行期事务；仅持久化路径、服务名与公共默认值。
+  : >"$txn/recovery-context.sh" || return 1
+  for fn in PROJECT_NAME SCRIPT_VERSION BASE_DIR LIB_DIR INSTALL_BIN MTP_BIN MTP_BIN_PATH WATCHDOG_TARGET WATCHDOG_PATH UPSTREAM_ENV CONFIG_FILE NODES_FILE SECRETS_FILE SETTING_FILE CERT_DIR LOG_DIR RUNTIME_DIR PID_FILE SINGBOX_BIN CLOUDFLARED_BIN SERVICE_NAME WATCHDOG_SERVICE_NAME WATCHDOG_TIMER_NAME SYSTEMD_SERVICE_FILE SYSTEMD_WATCHDOG_SERVICE_FILE SYSTEMD_WATCHDOG_TIMER_FILE OPENRC_SERVICE_FILE DEFAULT_CDN_DOMAIN DEFAULT_REALITY_SERVER DEFAULT_TLS_SERVER COLOR_GREEN COLOR_YELLOW COLOR_RED COLOR_BLUE COLOR_RESET COLOR_NUM_HL LOCK_FILE LOCK_TIMEOUT LOG_ROTATE_SIZE_MB LOG_ROTATE_BACKUPS PUBLIC_IP_CACHE HAS_PUBLIC_IPV4 NODE_META CERT_FP_CACHE _METADATA_PORTS _SYSTEM_PORTS _NET_TUNE_APPLIED; do
+    if declare -p "$fn" >/dev/null 2>&1; then
+      declare -p "$fn" >>"$txn/recovery-context.sh" || return 1
+    fi
+  done
+  # 启动恢复会在解包前加载旧库，单独校验实际将 source 的文件。
+  (
+    cd "$txn" || exit 1
+    sha256sum recovery-functions.sh recovery-context.sh || exit 1
+    if [ -d backup/lib ]; then
+      find backup/lib -type f -exec sha256sum {} + || exit 1
+    fi
+  ) >"$txn/boot.sha256" || return 1
+  (cd "$txn" && sha256sum -c boot.sha256 >/dev/null) || return 1
+  # ready 是持久提交边界；其前无正式写入，其后所有失败都必须恢复。
+  printf '1\n' >"$txn/ready" || return 1
+  _INSTALL_ROLLBACK_DIR="$txn"
+  _INSTALL_TRANSACTION_OWNER="${BASHPID}"
+}
+
+restore_script_update_runtime_context() {
+  local txn="$1" module
+  sha256_matches "$txn/snapshot.tar" "$(cat "$txn/snapshot.sha256" 2>/dev/null)" || return 1
+  [ -s "$txn/boot.sha256" ] && [ -r "$txn/recovery-context.sh" ] || return 1
+  (cd "$txn" && sha256sum -c boot.sha256 >/dev/null 2>&1) || return 1
+  # 此函数仅在隔离子 shell 执行；绝不 source 会重置 trap 的旧 env。
+  # shellcheck source=/dev/null
+  . "$txn/recovery-context.sh" || return 1
+  for module in io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+    [ -r "$txn/backup/lib/$module.sh" ] || return 1
+    # shellcheck source=/dev/null
+    . "$txn/backup/lib/$module.sh" || return 1
+  done
+  # shellcheck source=/dev/null
+  . "$txn/recovery-functions.sh" || return 1
+  rollback_script_update "$txn"
+}
+
+rollback_script_update() {
+  local txn="${1:-${_INSTALL_ROLLBACK_DIR:-${BASE_DIR}/.script-update}}" key path restore tag failed=0
+  [ -f "$txn/ready" ] || return 0
+  if [ -f "$txn/runtime-managed" ] && ! declare -F restore_service_runtime_state >/dev/null 2>&1; then
+    # 恢复函数与旧模块只存在于子进程，安装器自身的 EXIT/信号 trap 保持原样。
+    (trap - EXIT ERR INT TERM; restore_script_update_runtime_context "$txn") || return 1
+    _INSTALL_ROLLBACK_DIR=""
+    _INSTALL_TRANSACTION_OWNER=""
+    return 0
+  fi
+  if ! sha256_matches "$txn/snapshot.tar" "$(cat "$txn/snapshot.sha256" 2>/dev/null)"; then
+    print_err "脚本事务快照损坏，保留恢复目录：$txn"
+    return 1
+  fi
+  restore="$(mktemp -d "$txn/.restore.XXXXXX")" || return 1
+  if ! tar -xpf "$txn/snapshot.tar" -C "$restore"; then rm -rf -- "$restore"; return 1; fi
+  if [ -f "$txn/runtime-managed" ]; then
+    while IFS= read -r tag; do
+      [ -n "$tag" ] || continue
+      stop_argo_node "$tag" || failed=1
+    done < <(iter_node_tags)
+  fi
+  while IFS=$'\t' read -r key path; do
+    case "$key" in lib | upstream | watchdog | entry | mtp | nodes | config | settings | secrets | certs | core | cloudflared | systemd-service | systemd-watchdog | systemd-timer | openrc-service) ;; *) failed=1; break ;; esac
+    case "$path" in '' | /) failed=1; break ;; esac
+    if [ -f "$restore/backup/$key.present" ]; then
+      script_update_copy_path "$restore/backup/$key" "$path" || failed=1
+    elif [ -f "$restore/backup/$key.absent" ]; then
+      rm -rf -- "$path" || failed=1
+    else
+      failed=1
+    fi
+  done <"$restore/paths.tsv"
+  if [ "$failed" = 0 ] && [ -f "$restore/runtime-managed" ]; then
+    restore_service_runtime_state "$restore" || failed=1
+  fi
+  rm -rf -- "$restore"
+  if [ "$failed" != 0 ]; then
+    print_err "脚本文件或运行状态恢复失败；快照保留于 $txn，可下次启动重试。"
+    return 1
+  fi
+  rm -rf -- "$txn" || return 1
+  _INSTALL_ROLLBACK_DIR=""
+  _INSTALL_TRANSACTION_OWNER=""
+  print_warn "已恢复更新前的项目文件与原活动状态。"
+}
+
+recover_script_update_transaction() {
+  local txn="${BASE_DIR}/.script-update"
+  [ -f "$txn/ready" ] || return 0
+  _INSTALL_ROLLBACK_DIR="$txn"
+  _INSTALL_TRANSACTION_OWNER="${BASHPID}"
+  print_warn "检测到未提交的脚本事务，先恢复旧版本。"
+  rollback_script_update "$txn"
+}
+
+commit_script_update_transaction() {
+  local txn="${_INSTALL_ROLLBACK_DIR:-}"
+  [ -n "$txn" ] && [ -f "$txn/ready" ] || return 1
+  # 删除 ready 即提交；清理失败只留下可安全删除的旧快照，不能再触发回滚。
+  rm -f -- "$txn/ready" || return 1
+  _INSTALL_ROLLBACK_DIR=""
+  _INSTALL_TRANSACTION_OWNER=""
+  rm -rf -- "$txn" || print_warn "旧脚本快照清理失败：$txn"
+}
+
+validate_project_archive() {
+  local archive="$1"
+  tar -tzf "$archive" | awk '/^\// || /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}' || return 1
+  # 发行包只允许目录和普通文件，拒绝链接/设备等可逃逸条目。
+  tar -tvzf "$archive" | awk 'substr($0,1,1)!="-" && substr($0,1,1)!="d" {bad=1} END {exit bad}'
+}
+
+validate_project_generation() {
+  local root="$1" tag="$2" file version module
+  [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
+  for module in env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+    [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
+  done
+  for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do
+    [ -f "$file" ] && [ ! -L "$file" ] && bash -n "$file" || return 1
+  done
+  for file in "$root/sb.sh" "$root/mtp.sh"; do
+    version="$(sed -n 's/^SCRIPT_VERSION="\([0-9.]*\)"$/\1/p' "$file" | head -n 1)"
+    [ "$version" = "${tag#v}" ] || return 1
+  done
+  [ "$(tr -d '\r\n' <"$root/VERSION")" = "$tag" ] || return 1
+  # 项目文件更新不得隐式升级内核。
+  grep -qx 'SINGBOX_VERSION="v1.14.0"' "$root/metadata/upstream.env" || return 1
+  if [ -x "${SINGBOX_BIN:-}" ] && [ -f "${CONFIG_FILE:-}" ]; then
+    "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
+  fi
+}
+
+install_project_generation() {
+  local root="$1" file
+  install -d -m 700 "$LIB_DIR" "$BASE_DIR" || return 1
+  # 旧入口也会先 source env：先部署可自行恢复的 loader，再部署新入口。
+  # 这两次原子写间若被 KILL，旧入口仍会经新 env 恢复完整旧代。
+  install_atomic "$root/lib/env.sh" "$LIB_DIR/env.sh" 0644 || return 1
+  install_atomic "$root/sb.sh" "$INSTALL_BIN" 0755 || return 1
+  for file in "$root"/lib/*.sh; do
+    [ "${file##*/}" != env.sh ] || continue
+    install_atomic "$file" "$LIB_DIR/${file##*/}" 0644 || return 1
+  done
+  install_atomic "$root/metadata/upstream.env" "$UPSTREAM_ENV" 0644 || return 1
+  install_atomic "$root/scripts/watchdog.sh" "${WATCHDOG_TARGET:-${WATCHDOG_PATH:-${BASE_DIR}/watchdog.sh}}" 0755 || return 1
+  install_atomic "$root/mtp.sh" "${MTP_BIN_PATH:-${MTP_BIN:-/usr/local/bin/mtp}}" 0755 || return 1
+  # 删除候选版本不再提供的旧模块，失败同样回滚。
+  for file in "$LIB_DIR"/*.sh; do
+    [ -e "$file" ] || continue
+    [ -f "$root/lib/${file##*/}" ] || rm -f -- "$file" || return 1
+  done
+}
+
 install_bundle() {
-  local bundle="$1"
-  local tmpdir root_dir lib_file
-  local all_ok=0
-
-  tmpdir="$(mktemp -d)"
+  local bundle="$1" tmpdir root_dir
+  tmpdir="$(mktemp -d)" || return 1
   CLEANUP_PATHS+=("$tmpdir")
-  tar -xzf "$bundle" -C "$tmpdir"
+  validate_project_archive "$bundle" && tar -xzf "$bundle" -C "$tmpdir" || return 1
   root_dir="$(find "$tmpdir" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  if [ -z "$root_dir" ]; then
-    rm -rf "$tmpdir"
-    echo "发布包结构异常：未找到根目录。" >&2
-    exit 1
+  [ -n "$root_dir" ] && validate_project_generation "$root_dir" "$PROJECT_VERSION" || { print_err "发布包结构、版本或语法校验失败。"; return 1; }
+  recover_script_update_transaction || return 1
+  begin_script_update_transaction || return 1
+  if ! install_project_generation "$root_dir"; then
+    rollback_script_update || print_err "自动恢复失败，请重新运行安装器。"
+    return 1
   fi
-
-  # 安装前校验候选脚本语法，避免半写入造成混装
-  # L9：每个脚本只 bash -n 一次（原先在 lib 循环内 每 个 lib 都重复 校验 sb/mtp/watchdog）
-  for lib_file in "${root_dir}"/lib/*.sh; do
-    bash -n "$lib_file" || all_ok=1
-  done
-  bash -n "${root_dir}/sb.sh" || all_ok=1
-  bash -n "${root_dir}/mtp.sh" || all_ok=1
-  bash -n "${root_dir}/scripts/watchdog.sh" || all_ok=1
-  if [ "${all_ok}" = "1" ]; then
-    rm -rf "$tmpdir"
-    echo "发布包脚本语法校验失败，已取消安装。" >&2
-    exit 1
-  fi
-
-  install -d -m 700 "$LIB_DIR" "$BASE_DIR"
-  # 先装共享库与 watchdog，最后装入口 sbm
-  for lib_file in "${root_dir}"/lib/*.sh; do
-    install -m 0644 "$lib_file" "${LIB_DIR}/$(basename "$lib_file")"
-  done
-  install -m 0644 "${root_dir}/metadata/upstream.env" "${UPSTREAM_ENV}"
-  install -m 0755 "${root_dir}/scripts/watchdog.sh" "${WATCHDOG_PATH}"
-  install -m 0755 "${root_dir}/sb.sh" "${INSTALL_BIN}"
-  install -m 0755 "${root_dir}/mtp.sh" "${MTP_BIN}"
-
-  chmod 0755 "${INSTALL_BIN}" "${WATCHDOG_PATH}" "${MTP_BIN}"
-  chmod 0644 "${UPSTREAM_ENV}"
-  for lib_file in "${LIB_DIR}"/*.sh; do
-    chmod 0644 "$lib_file"
-  done
+  commit_script_update_transaction || return 1
   rm -rf "$tmpdir"
 }
 
@@ -179,6 +415,11 @@ resolve_action() {
 
 main() {
   local bundle action mtp_install_done
+  command_exists flock || { print_err "安装事务需要 flock，请先安装 util-linux。"; return 1; }
+  install -d -m 700 "$BASE_DIR" || return 1
+  exec {INSTALL_LOCK_FD}>"$BASE_DIR/.lock"
+  flock -w 30 "$INSTALL_LOCK_FD" || { print_err "无法获取安装事务锁。"; return 1; }
+  recover_script_update_transaction || return 1
   bundle="$(mktemp)"
   CLEANUP_PATHS+=("$bundle")
   if ! download "${PACKAGE_URL}" "${bundle}"; then
@@ -189,7 +430,9 @@ main() {
   verify_bundle "${bundle}"
   install_bundle "${bundle}"
   rm -f "${bundle}"
-  echo "Singbox Manager ${PROJECT_VERSION} 安装完成：${INSTALL_BIN} / ${MTP_BIN}"
+  flock -u "$INSTALL_LOCK_FD"
+  exec {INSTALL_LOCK_FD}>&-
+  echo "Singbox Manager ${PROJECT_VERSION} 项目文件安装完成：${INSTALL_BIN} / ${MTP_BIN}"
 
   # MTProxy 独立脚本：设了 mtpt 即调用 mtp 完成安装（与 sbm 动作完全独立）
   mtp_install_done=0

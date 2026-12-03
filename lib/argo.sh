@@ -244,64 +244,30 @@ probe_edge_family() {
   command_exists curl && curl -fsS --max-time 4 "https://region1.v2.argotunnel.com" >/dev/null 2>&1
 }
 
-cloudflared_latest_release_json() {
-  if [ -n "${CLOUDFLARED_LATEST_CACHE}" ]; then
-    printf '%s' "${CLOUDFLARED_LATEST_CACHE}"
-    return 0
-  fi
-
-  local json
-  json="$(curl -fsSL --retry 3 --retry-delay 2 --max-time 30 -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/cloudflare/cloudflared/releases/latest" 2>/dev/null || true)"
-  [ -n "${json}" ] || return 1
-
-  CLOUDFLARED_LATEST_CACHE="${json}"
-  printf '%s' "${json}"
-}
-
-# 一次拿到最新版本与目标资产 digest（可能为空）：GitHub API 优先，jsdelivr 仅能提供版本号。
-# 输出 "版本 digest"，digest 不可得时只输出 "版本 "（尾随空格）——调用方不得把
-# 其他版本的固定 digest 套到最新版上校验。
+# 保留调用接口，仅读取固定可信元数据，不再在线发现或降级校验。
 cloudflared_latest_info() {
-  local json version digest jsdelivr_json tag
-  if [ -n "${CLOUDFLARED_LATEST_CACHE}" ]; then
-    json="${CLOUDFLARED_LATEST_CACHE}"
-  else
-    json="$(cloudflared_latest_release_json 2>/dev/null || true)"
+  local asset="${1:-}" arch version digest="${CLOUDFLARED_SHA256_OVERRIDE:-}"
+  version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
+  if [ -z "$digest" ] && [ "$version" = "${CLOUDFLARED_FALLBACK_VERSION:-}" ]; then
+    for arch in "${!CLOUDFLARED_ASSET[@]}"; do
+      [ "${CLOUDFLARED_ASSET[$arch]}" != "$asset" ] || digest="${CLOUDFLARED_SHA256[$arch]:-}"
+    done
   fi
-  if [ -n "${json}" ]; then
-    version="$(printf '%s' "${json}" | jq -r '.tag_name // empty' 2>/dev/null || true)"
-    if [ -n "${version}" ]; then
-      digest="$(printf '%s' "${json}" | jq -r --arg name "${1:-}" \
-        '.assets[]? | select(.name == $name) | .digest // empty' 2>/dev/null | sed 's/^sha256://' || true)"
-      printf '%s %s' "${version}" "${digest}"
-      return 0
-    fi
-  fi
-  # GitHub API 不可达：jsdelivr 只能给版本，digest 留空由安装器决定回退/降级
-  jsdelivr_json="$(curl -fsSL --retry 1 --max-time 15 "https://data.jsdelivr.com/v1/package/gh/cloudflare/cloudflared" 2>/dev/null || true)"
-  tag="$(printf '%s' "${jsdelivr_json}" | jq -r '.versions[]? | select(type == "string" and test("^[0-9]{4}\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null | head -n 1 || true)"
-  if [ -n "${tag}" ]; then
-    printf '%s ' "${tag}"
-    return 0
-  fi
-  return 1
+  [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]] || return 1
+  printf '%s %s' "$version" "${digest,,}"
 }
 
 cloudflared_latest_version() {
   local info
-  info="$(cloudflared_latest_info "${1:-}" 2>/dev/null || true)"
-  [ -n "${info}" ] || return 1
+  info="$(cloudflared_latest_info "${1:-}")" || return 1
   printf '%s' "${info%% *}"
 }
 
 cloudflared_latest_digest() {
-  local asset="$1" info digest
-  info="$(cloudflared_latest_info "${asset}" 2>/dev/null || true)"
-  [ -n "${info}" ] || return 1
-  digest="${info#* }"
-  [ -n "${digest}" ] || return 1
-  printf '%s' "${digest}"
+  local info
+  info="$(cloudflared_latest_info "$1")" || return 1
+  printf '%s' "${info#* }"
 }
 
 cloudflared_installed_version() {
@@ -347,15 +313,15 @@ start_argo_node() {
   local tag="$1"
   local mode port token log_file pid_file domain
 
-  [ -x "${CLOUDFLARED_BIN}" ] || install_cloudflared_bin
+  [ -x "${CLOUDFLARED_BIN}" ] || install_cloudflared_bin || return 1
   mode="$(node_value "$tag" "argo_mode")"
   port="$(node_value "$tag" "port")"
   log_file="${BASE_DIR}/logs/${tag}.cloudflared.log"
   pid_file="${BASE_DIR}/runtime/${tag}.pid"
 
-  stop_argo_node "$tag"
-  : >"${log_file}"
-  chmod 600 "${log_file}"
+  stop_argo_node "$tag" || return 1
+  : >"${log_file}" || return 1
+  chmod 600 "${log_file}" || return 1
 
   # token 模式的 endpoint_domain 是安装时提供的不变值：不得清空，
   # 否则每次服务重启后固定隧道链接会显示"尚未分配"（v0.2.18 回归）
@@ -364,13 +330,17 @@ start_argo_node() {
     json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "" 2>/dev/null || true
   fi
 
-  edge_ip="$(argo_edge_ip_version)"
-
   if [ "${mode}" = "token" ]; then
     token="$(secret_value "$tag" "argo_token")"
     # token 经环境变量传入，避免明文出现在进程命令行（ps 可见）
-    TUNNEL_TOKEN="${token}" launch_cloudflared "${log_file}" run >/dev/null
-    write_pid_file "${pid_file}" "${CLOUDFLARED_LAST_PID}"
+    TUNNEL_TOKEN="${token}" launch_cloudflared "${log_file}" run >/dev/null || return 1
+    write_pid_file "${pid_file}" "${CLOUDFLARED_LAST_PID}" || return 1
+    sleep "${SBM_ARGO_START_SETTLE:-1}"
+    if ! argo_node_is_running "$tag"; then
+      cleanup_argo_pid "${pid_file}"
+      print_err "Argo 固定隧道启动后已退出。"
+      return 1
+    fi
     # L13：token 模式下 cloudflared 全程静默（无 trycloudflare 域名可展示），
     # 对 endpoint_domain:443 快速探测一次给安装者即时反馈；刚启动时公网解析未就绪
     # 属正常，仅告警不阻断。
@@ -382,14 +352,14 @@ start_argo_node() {
     return 0
   fi
 
-  launch_cloudflared "${log_file}" --url "http://127.0.0.1:${port}" >/dev/null
+  launch_cloudflared "${log_file}" --url "http://127.0.0.1:${port}" >/dev/null || return 1
   local _pid="${CLOUDFLARED_LAST_PID}"
-  write_pid_file "${pid_file}" "${_pid}"
+  write_pid_file "${pid_file}" "${_pid}" || return 1
 
   # 等待域名出现且确认公共 DNS 已发布（DoH 核验，防"看似成功实则不可解析"）；
   # 传入 pid：进程假死/提前退出时快速失败，不等满 60s 超时
   if domain="$(wait_for_trycloudflare_domain_verified "${log_file}" 60 1 "${_pid}")"; then
-    if ! json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "${domain}"; then
+    if ! argo_node_is_running "$tag" || ! json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "${domain}"; then
       cleanup_argo_pid "${pid_file}"
       return 1
     fi
@@ -405,12 +375,13 @@ restart_all_argo_nodes() {
   # 9.3:jq 批量化——一次 bulk 拿到全部 (tag, protocol)，替代逐 tag node_value
   # node_meta_bulk 输出 4 列(key/protocol/port/argo_mode)：用占位列吸收多余字段，
   # 否则尾列拼接进 protocol 导致永远匹配不上 vless-argo（F-09）
-  local tag protocol _port _argo
+  local tag protocol _port _argo failed=0
   while IFS=$'\t' read -r tag protocol _port _argo; do
     [ -n "${tag}" ] || continue
     if [ "${protocol}" = "vless-argo" ]; then
-      # 单个隧道启动失败不影响其余隧道与调用方
-      start_argo_node "$tag" || print_warn "Argo 隧道 ${tag} 启动失败。"
+      # 继续尝试其余隧道，但任何失败都向事务调用方传播。
+      start_argo_node "$tag" || { print_warn "Argo 隧道 ${tag} 启动失败。"; failed=1; }
     fi
   done < <(node_meta_bulk)
+  return "$failed"
 }

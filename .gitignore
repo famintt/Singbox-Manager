@@ -5,3 +5,5 @@ dist/
 cf_token
 node_modules/
 .wrangler/
+# Local audit evidence and temporary harnesses
+scratch/

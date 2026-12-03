@@ -7,7 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="Singbox 管理器"
-SCRIPT_VERSION="2.1.0"
+SCRIPT_VERSION="2.1.1"
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
 
@@ -61,6 +61,11 @@ setup_common_traps
 
 # 职责模块（lib/*.sh）：开发态先找 SCRIPT_DIR/lib，安装态回退 LIB_DIR（顺序见 SBM_MODULES）
 if ! sbm_load_all; then
+  exit 1
+fi
+
+# 未完成事务必须先持锁恢复；恢复失败时不进入任何命令。
+if ! recover_pending_transactions; then
   exit 1
 fi
 

@@ -43,7 +43,7 @@ pkg_install() {
 }
 
 required_commands() {
-  printf '%s\n' curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp
+  printf '%s\n' stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum
   if systemd_available; then
     printf '%s\n' systemctl
   elif openrc_available; then
@@ -111,7 +111,10 @@ ensure_binary_runs() {
     apk add --no-cache gcompat >/dev/null 2>&1
   fi
 
-  "$binary" "$@" >/dev/null 2>&1 || fatal "${label} 已安装，但当前系统无法运行。"
+  if ! "$binary" "$@" >/dev/null 2>&1; then
+    print_err "${label} 候选文件在当前系统无法运行。"
+    return 1
+  fi
 }
 
 sync_project_assets_from_source() {
@@ -119,16 +122,233 @@ sync_project_assets_from_source() {
     return 0
   fi
 
-  init_storage
-  install -d -m 700 "${LIB_DIR}" "${BASE_DIR}"
+  init_storage || return 1
+  install -d -m 700 "${LIB_DIR}" "${BASE_DIR}" || return 1
   # 原子替换入口：源码目录直接执行时，sync 会覆盖正在运行的 sbm 自身
-  install_atomic "${SOURCE_ROOT}/sb.sh" "${INSTALL_BIN}" 0755
+  install_atomic "${SOURCE_ROOT}/sb.sh" "${INSTALL_BIN}" 0755 || return 1
   for lib_file in "${SOURCE_ROOT}"/lib/*.sh; do
-    install_atomic "$lib_file" "${LIB_DIR}/$(basename "$lib_file")" 0644
+    install_atomic "$lib_file" "${LIB_DIR}/$(basename "$lib_file")" 0644 || return 1
   done
-  install_atomic "${SOURCE_ROOT}/metadata/upstream.env" "${UPSTREAM_ENV}" 0644
-  install_atomic "${SOURCE_ROOT}/scripts/watchdog.sh" "${WATCHDOG_TARGET}" 0755
+  install_atomic "${SOURCE_ROOT}/metadata/upstream.env" "${UPSTREAM_ENV}" 0644 || return 1
+  install_atomic "${SOURCE_ROOT}/scripts/watchdog.sh" "${WATCHDOG_TARGET}" 0755 || return 1
   sanitize_permissions
+}
+
+# 文件逐项原子写入并非整代原子切换；持锁、完整快照和持久 ready 共同保护恢复。
+script_update_copy_path() {
+  local src="$1" dst="$2" item name tmp
+  if [ -d "$src" ] && [ ! -L "$src" ]; then
+    if [ -L "$dst" ] || { [ -e "$dst" ] && [ ! -d "$dst" ]; }; then
+      rm -rf -- "$dst" || return 1
+    fi
+    mkdir -p -- "$dst" || return 1
+    for item in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+      [ -e "$item" ] || [ -L "$item" ] || continue
+      script_update_copy_path "$item" "$dst/${item##*/}" || return 1
+    done
+    # 精确恢复目录，移除新版本新增的模块，而非只覆盖旧文件。
+    for item in "$dst"/* "$dst"/.[!.]* "$dst"/..?*; do
+      [ -e "$item" ] || [ -L "$item" ] || continue
+      name="${item##*/}"
+      if [ ! -e "$src/$name" ] && [ ! -L "$src/$name" ]; then
+        rm -rf -- "$item" || return 1
+      fi
+    done
+    chmod "$(stat -c %a "$src")" "$dst" || return 1
+  else
+    mkdir -p -- "$(dirname "$dst")" || return 1
+    tmp="${dst}.restore.${BASHPID}"
+    rm -rf -- "$tmp" || return 1
+    cp -a -- "$src" "$tmp" || return 1
+    if [ -d "$dst" ] && [ ! -L "$dst" ]; then rm -rf -- "$dst" || return 1; fi
+    mv -f -- "$tmp" "$dst" || return 1
+  fi
+}
+
+begin_script_update_transaction() {
+  local txn="${BASE_DIR}/.script-update" key path fn failed=0
+  [ ! -e "$txn/ready" ] || { print_err "存在未恢复的脚本事务：$txn"; return 1; }
+  # 没有 ready 的目录不曾触及正式文件，可以安全丢弃后重新快照。
+  rm -rf -- "$txn" || return 1
+  install -d -m 700 "$txn/backup" || return 1
+  while IFS=$'\t' read -r key path; do
+    case "$path" in '' | / | *$'\t'* | *$'\n'*) failed=1; break ;; esac
+    if [ -e "$path" ] || [ -L "$path" ]; then
+      cp -a -- "$path" "$txn/backup/$key" && : >"$txn/backup/$key.present" || { failed=1; break; }
+    else
+      : >"$txn/backup/$key.absent" || { failed=1; break; }
+    fi
+    printf '%s\t%s\n' "$key" "$path" >>"$txn/paths.tsv" || { failed=1; break; }
+  done <<EOF
+lib	${LIB_DIR}
+upstream	${UPSTREAM_ENV}
+watchdog	${WATCHDOG_TARGET:-${WATCHDOG_PATH:-${BASE_DIR}/watchdog.sh}}
+entry	${INSTALL_BIN}
+mtp	${MTP_BIN_PATH:-${MTP_BIN:-/usr/local/bin/mtp}}
+nodes	${NODES_FILE:-${BASE_DIR}/nodes.json}
+config	${CONFIG_FILE:-${BASE_DIR}/config.json}
+settings	${SETTING_FILE:-${BASE_DIR}/settings.json}
+secrets	${SECRETS_FILE:-${BASE_DIR}/secrets.json}
+certs	${CERT_DIR:-${BASE_DIR}/certs}
+core	${SINGBOX_BIN:-/usr/local/bin/sing-box}
+cloudflared	${CLOUDFLARED_BIN:-/usr/local/bin/cloudflared}
+systemd-service	${SYSTEMD_SERVICE_FILE:-/etc/systemd/system/singbox-manager.service}
+systemd-watchdog	${SYSTEMD_WATCHDOG_SERVICE_FILE:-/etc/systemd/system/singbox-manager-watchdog.service}
+systemd-timer	${SYSTEMD_WATCHDOG_TIMER_FILE:-/etc/systemd/system/singbox-manager-watchdog.timer}
+openrc-service	${OPENRC_SERVICE_FILE:-/etc/init.d/singbox-manager}
+EOF
+  if [ "$failed" = 0 ] && declare -F capture_service_runtime_state >/dev/null 2>&1; then
+    capture_service_runtime_state "$txn" && : >"$txn/runtime-managed" || failed=1
+  fi
+  if [ "$failed" = 0 ]; then
+    if [ -f "$txn/runtime-managed" ]; then
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
+    else
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
+    fi
+    sha256_file "$txn/snapshot.tar" >"$txn/snapshot.sha256" || failed=1
+    sha256_matches "$txn/snapshot.tar" "$(cat "$txn/snapshot.sha256")" || failed=1
+  fi
+  if [ "$failed" != 0 ]; then
+    rm -rf -- "$txn"
+    print_err "完整快照失败，正式文件未改动。"
+    return 1
+  fi
+  # 旧库可能没有恢复接口，持久保存本次恢复所需的全部函数。
+  : >"$txn/recovery-functions.sh" || return 1
+  for fn in script_update_copy_path rollback_script_update recover_script_update_transaction commit_script_update_transaction sha256_file sha256_matches command_exists print_ok print_warn print_err print_info fatal lock_process_identity lock_fallback_owner_alive try_acquire_fallback_lock reclaim_dead_fallback_lock try_acquire_lock acquire_lock lock_owned_by_self release_lock service_is_running argo_node_is_running capture_service_runtime_state restore_service_runtime_state; do
+    if declare -F "$fn" >/dev/null 2>&1; then
+      declare -f "$fn" >>"$txn/recovery-functions.sh" || return 1
+    fi
+  done
+  # 独立安装器也能恢复运行期事务；仅持久化路径、服务名与公共默认值。
+  : >"$txn/recovery-context.sh" || return 1
+  for fn in PROJECT_NAME SCRIPT_VERSION BASE_DIR LIB_DIR INSTALL_BIN MTP_BIN MTP_BIN_PATH WATCHDOG_TARGET WATCHDOG_PATH UPSTREAM_ENV CONFIG_FILE NODES_FILE SECRETS_FILE SETTING_FILE CERT_DIR LOG_DIR RUNTIME_DIR PID_FILE SINGBOX_BIN CLOUDFLARED_BIN SERVICE_NAME WATCHDOG_SERVICE_NAME WATCHDOG_TIMER_NAME SYSTEMD_SERVICE_FILE SYSTEMD_WATCHDOG_SERVICE_FILE SYSTEMD_WATCHDOG_TIMER_FILE OPENRC_SERVICE_FILE DEFAULT_CDN_DOMAIN DEFAULT_REALITY_SERVER DEFAULT_TLS_SERVER COLOR_GREEN COLOR_YELLOW COLOR_RED COLOR_BLUE COLOR_RESET COLOR_NUM_HL LOCK_FILE LOCK_TIMEOUT LOG_ROTATE_SIZE_MB LOG_ROTATE_BACKUPS PUBLIC_IP_CACHE HAS_PUBLIC_IPV4 NODE_META CERT_FP_CACHE _METADATA_PORTS _SYSTEM_PORTS _NET_TUNE_APPLIED; do
+    if declare -p "$fn" >/dev/null 2>&1; then
+      declare -p "$fn" >>"$txn/recovery-context.sh" || return 1
+    fi
+  done
+  # 启动恢复会在解包前加载旧库，单独校验实际将 source 的文件。
+  (
+    cd "$txn" || exit 1
+    sha256sum recovery-functions.sh recovery-context.sh || exit 1
+    if [ -d backup/lib ]; then
+      find backup/lib -type f -exec sha256sum {} + || exit 1
+    fi
+  ) >"$txn/boot.sha256" || return 1
+  (cd "$txn" && sha256sum -c boot.sha256 >/dev/null) || return 1
+  # ready 是持久提交边界；其前无正式写入，其后所有失败都必须恢复。
+  printf '1\n' >"$txn/ready" || return 1
+  _INSTALL_ROLLBACK_DIR="$txn"
+  _INSTALL_TRANSACTION_OWNER="${BASHPID}"
+}
+
+rollback_script_update() {
+  local txn="${1:-${_INSTALL_ROLLBACK_DIR:-${BASE_DIR}/.script-update}}" key path restore tag failed=0
+  [ -f "$txn/ready" ] || return 0
+  if ! sha256_matches "$txn/snapshot.tar" "$(cat "$txn/snapshot.sha256" 2>/dev/null)"; then
+    print_err "脚本事务快照损坏，保留恢复目录：$txn"
+    return 1
+  fi
+  restore="$(mktemp -d "$txn/.restore.XXXXXX")" || return 1
+  if ! tar -xpf "$txn/snapshot.tar" -C "$restore"; then rm -rf -- "$restore"; return 1; fi
+  if [ -f "$txn/runtime-managed" ]; then
+    while IFS= read -r tag; do
+      [ -n "$tag" ] || continue
+      stop_argo_node "$tag" || failed=1
+    done < <(iter_node_tags)
+  fi
+  while IFS=$'\t' read -r key path; do
+    case "$key" in lib | upstream | watchdog | entry | mtp | nodes | config | settings | secrets | certs | core | cloudflared | systemd-service | systemd-watchdog | systemd-timer | openrc-service) ;; *) failed=1; break ;; esac
+    case "$path" in '' | /) failed=1; break ;; esac
+    if [ -f "$restore/backup/$key.present" ]; then
+      script_update_copy_path "$restore/backup/$key" "$path" || failed=1
+    elif [ -f "$restore/backup/$key.absent" ]; then
+      rm -rf -- "$path" || failed=1
+    else
+      failed=1
+    fi
+  done <"$restore/paths.tsv"
+  if [ "$failed" = 0 ] && [ -f "$restore/runtime-managed" ]; then
+    restore_service_runtime_state "$restore" || failed=1
+  fi
+  rm -rf -- "$restore"
+  if [ "$failed" != 0 ]; then
+    print_err "脚本文件或运行状态恢复失败；快照保留于 $txn，可下次启动重试。"
+    return 1
+  fi
+  rm -rf -- "$txn" || return 1
+  _INSTALL_ROLLBACK_DIR=""
+  _INSTALL_TRANSACTION_OWNER=""
+  print_warn "已恢复更新前的项目文件与原活动状态。"
+}
+
+recover_script_update_transaction() {
+  local txn="${BASE_DIR}/.script-update"
+  [ -f "$txn/ready" ] || return 0
+  _INSTALL_ROLLBACK_DIR="$txn"
+  _INSTALL_TRANSACTION_OWNER="${BASHPID}"
+  print_warn "检测到未提交的脚本事务，先恢复旧版本。"
+  rollback_script_update "$txn"
+}
+
+commit_script_update_transaction() {
+  local txn="${_INSTALL_ROLLBACK_DIR:-}"
+  [ -n "$txn" ] && [ -f "$txn/ready" ] || return 1
+  # 删除 ready 即提交；清理失败只留下可安全删除的旧快照，不能再触发回滚。
+  rm -f -- "$txn/ready" || return 1
+  _INSTALL_ROLLBACK_DIR=""
+  _INSTALL_TRANSACTION_OWNER=""
+  rm -rf -- "$txn" || print_warn "旧脚本快照清理失败：$txn"
+}
+
+validate_project_archive() {
+  local archive="$1"
+  tar -tzf "$archive" | awk '/^\// || /(^|\/)\.\.(\/|$)/ {bad=1} END {exit bad}' || return 1
+  # 发行包只允许目录和普通文件，拒绝链接/设备等可逃逸条目。
+  tar -tvzf "$archive" | awk 'substr($0,1,1)!="-" && substr($0,1,1)!="d" {bad=1} END {exit bad}'
+}
+
+validate_project_generation() {
+  local root="$1" tag="$2" file version module
+  [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
+  for module in env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+    [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
+  done
+  for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do
+    [ -f "$file" ] && [ ! -L "$file" ] && bash -n "$file" || return 1
+  done
+  for file in "$root/sb.sh" "$root/mtp.sh"; do
+    version="$(sed -n 's/^SCRIPT_VERSION="\([0-9.]*\)"$/\1/p' "$file" | head -n 1)"
+    [ "$version" = "${tag#v}" ] || return 1
+  done
+  [ "$(tr -d '\r\n' <"$root/VERSION")" = "$tag" ] || return 1
+  # 项目文件更新不得隐式升级内核。
+  grep -qx 'SINGBOX_VERSION="v1.14.0"' "$root/metadata/upstream.env" || return 1
+  if [ -x "${SINGBOX_BIN:-}" ] && [ -f "${CONFIG_FILE:-}" ]; then
+    "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
+  fi
+}
+
+install_project_generation() {
+  local root="$1" file
+  install -d -m 700 "$LIB_DIR" "$BASE_DIR" || return 1
+  # 旧入口也会先 source env：先部署可自行恢复的 loader，再部署新入口。
+  # 这两次原子写间若被 KILL，旧入口仍会经新 env 恢复完整旧代。
+  install_atomic "$root/lib/env.sh" "$LIB_DIR/env.sh" 0644 || return 1
+  install_atomic "$root/sb.sh" "$INSTALL_BIN" 0755 || return 1
+  for file in "$root"/lib/*.sh; do
+    [ "${file##*/}" != env.sh ] || continue
+    install_atomic "$file" "$LIB_DIR/${file##*/}" 0644 || return 1
+  done
+  install_atomic "$root/metadata/upstream.env" "$UPSTREAM_ENV" 0644 || return 1
+  install_atomic "$root/scripts/watchdog.sh" "${WATCHDOG_TARGET:-${WATCHDOG_PATH:-${BASE_DIR}/watchdog.sh}}" 0755 || return 1
+  install_atomic "$root/mtp.sh" "${MTP_BIN_PATH:-${MTP_BIN:-/usr/local/bin/mtp}}" 0755 || return 1
+  # 删除候选版本不再提供的旧模块，失败同样回滚。
+  for file in "$LIB_DIR"/*.sh; do
+    [ -e "$file" ] || continue
+    [ -f "$root/lib/${file##*/}" ] || rm -f -- "$file" || return 1
+  done
 }
 
 install_release_bundle() {
@@ -174,7 +394,7 @@ install_release_bundle() {
     return 1
   fi
 
-  tar -xzf "${bundle_file}" -C "${tmpdir}"
+  if ! validate_project_archive "$bundle_file" || ! tar -xzf "${bundle_file}" -C "${tmpdir}"; then rm -rf "${tmpdir}"; return 1; fi
   root_dir="$(find "${tmpdir}" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
   if [ -z "${root_dir}" ]; then
     rm -rf "${tmpdir}"
@@ -182,284 +402,161 @@ install_release_bundle() {
     return 1
   fi
 
-  # 安装前先校验候选脚本，避免中断/半写入造成新旧版本混装
-  if ! bash -n "${root_dir}/sb.sh" || ! bash -n "${root_dir}/scripts/watchdog.sh"; then
-    rm -rf "${tmpdir}"
-    print_err "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
+  if ! validate_project_generation "$root_dir" "$tag"; then
+    rm -rf "$tmpdir"
+    print_err "发布包结构、版本、语法或现有配置预检失败，未改动正式文件。"
     return 1
   fi
-  for lib_file in "${root_dir}"/lib/*.sh; do
-    if ! bash -n "$lib_file"; then
-      rm -rf "${tmpdir}"
-      print_err "发布包脚本语法校验失败，已取消安装（原文件未改动）。"
-      return 1
-    fi
-  done
-
-  install -d -m 700 "${LIB_DIR}" "${BASE_DIR}"
-  # A08：单文件原子写不等于整版本原子切换。若第 3 个 lib 写入失败，前面 2 个已是
-  # 新版本、其余仍是旧版本，入口脚本可能加载到版本不一致的实现。
-  # 因此先把当前整套实现快照到临时目录，任一写入失败即整体回滚。
-  local lib_backup=""
-  lib_backup="$(mktemp -d "${BASE_DIR}/.upgrade.XXXXXX" 2>/dev/null || true)"
-  if [ -n "${lib_backup}" ]; then
-    cp -a "${LIB_DIR}/." "${lib_backup}/" 2>/dev/null || true
-  fi
-  _INSTALL_ROLLBACK_DIR="${lib_backup}"
-  # 先装共享库与 watchdog，最后原子替换入口 sbm，保证入口加载到配套实现，
-  # 且更新期间正在运行的菜单不会读到被截断的脚本。
-  local _failed=0
-  for lib_file in "${root_dir}"/lib/*.sh; do
-    install_atomic "$lib_file" "${LIB_DIR}/$(basename "$lib_file")" 0644 || {
-      print_err "写入 $(basename "$lib_file") 失败。"
-      _failed=1
-      break
-    }
-  done
-  if [ "${_failed}" -eq 0 ]; then
-    install_atomic "${root_dir}/metadata/upstream.env" "${UPSTREAM_ENV}" 0644 || _failed=1
-  fi
-  if [ "${_failed}" -eq 0 ]; then
-    install_atomic "${root_dir}/scripts/watchdog.sh" "${WATCHDOG_TARGET}" 0755 || _failed=1
-  fi
-  if [ "${_failed}" -eq 0 ]; then
-    install_atomic "${root_dir}/sb.sh" "${INSTALL_BIN}" 0755 || _failed=1
-  fi
-  if [ "${_failed}" -ne 0 ]; then
-    if [ -n "${lib_backup}" ] && [ -d "${lib_backup}" ]; then
-      print_err "更新中断，正在回滚到更新前的实现..."
-      cp -a "${lib_backup}/." "${LIB_DIR}/" 2>/dev/null || print_err "回滚失败，请重新运行安装。"
-    fi
-    _INSTALL_ROLLBACK_DIR=""
-    rm -rf "${lib_backup}" "${tmpdir}"
+  if ! begin_script_update_transaction; then rm -rf "$tmpdir"; return 1; fi
+  if ! install_project_generation "$root_dir"; then
+    print_err "项目文件写入失败，正在恢复完整快照..."
+    rollback_script_update || print_err "自动恢复失败，请保留事务目录并重试。"
+    rm -rf "$tmpdir"
     return 1
   fi
-  _INSTALL_ROLLBACK_DIR=""
-  rm -rf "${lib_backup}"
-  sanitize_permissions
-  rm -rf "${tmpdir}"
+  rm -rf "$tmpdir"
+  # 调用方完成运行状态与健康校验后才能提交。
 }
 
 install_singbox_core() {
-  local arch asset tmpdir archive binary expected
-  local -a urls
-  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
+  local arch asset tmpdir archive binary expected version
+  local -a urls=()
+  arch="$(detect_arch)" || return 1
   asset="${SINGBOX_ASSET[$arch]:-}"
   expected="${SINGBOX_SHA256[$arch]:-}"
-  [ -n "${asset}" ] || fatal "未配置 ${arch} 对应的 sing-box 安装包。"
-  [ -n "${expected}" ] || fatal "未配置 ${arch} 对应的 sing-box 校验值。"
-
-  # 官方源优先，官方源不可达时回退本仓库镜像（SHA256 校验不因换源放松）
-  local -a urls=()
-  urls+=("https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/${asset}")
-  [ -n "${SINGBOX_MIRROR_BASE:-}" ] && urls+=("${SINGBOX_MIRROR_BASE}/${asset}")
-
-  tmpdir="$(mktemp -d)"
-  archive="${tmpdir}/${asset}"
-  print_info "正在安装 sing-box ${SINGBOX_VERSION} (${arch})"
-  if ! download_file_multi "${archive}" "${urls[@]}"; then
-    rm -rf "${tmpdir}"
-    fatal "下载 sing-box 失败（已尝试 ${#urls[@]} 个源）。"
+  [ -n "$asset" ] && [ -n "$expected" ] || return 1
+  urls+=("https://github.com/SagerNet/sing-box/releases/download/${SINGBOX_VERSION}/$asset")
+  [ -z "${SINGBOX_MIRROR_BASE:-}" ] || urls+=("${SINGBOX_MIRROR_BASE}/$asset")
+  tmpdir="$(mktemp -d)" || return 1
+  archive="$tmpdir/$asset"
+  if ! download_file_multi "$archive" "${urls[@]}" || ! sha256_matches "$archive" "$expected" || ! validate_project_archive "$archive" || ! tar -xzf "$archive" -C "$tmpdir"; then
+    rm -rf "$tmpdir"
+    print_err "sing-box 下载、摘要或解包校验失败。"
+    return 1
   fi
-  verify_sha256 "${archive}" "${expected}"
-  tar -xzf "${archive}" -C "${tmpdir}"
-  binary="$(find "${tmpdir}" -type f -name sing-box | head -n 1)"
-  if [ -z "${binary}" ]; then
-    rm -rf "${tmpdir}"
-    fatal "安装包中未找到 sing-box 可执行文件。"
+  binary="$(find "$tmpdir" -type f -name sing-box | head -n 1)"
+  if [ -z "$binary" ] || ! chmod 0755 "$binary" || ! ensure_binary_runs "$binary" sing-box version; then
+    rm -rf "$tmpdir"
+    return 1
   fi
-  # BUG-06：内核替换走原子安装（与脚本一致），避免升级中途断电留下半个二进制。
-  install_atomic "${binary}" "${SINGBOX_BIN}" 0755
-  ensure_binary_runs "${SINGBOX_BIN}" "sing-box" version
-  rm -rf "${tmpdir}"
-  print_ok "sing-box 已安装到 ${SINGBOX_BIN}"
+  version="$("$binary" version 2>/dev/null | sed -n 's/^sing-box version \([^ ]*\).*$/\1/p' | head -n 1)"
+  if [ "$version" != "${SINGBOX_VERSION_PLAIN}" ] || { [ -s "${CONFIG_FILE}" ] && ! "$binary" check -c "${CONFIG_FILE}" >/dev/null 2>&1; }; then
+    rm -rf "$tmpdir"
+    print_err "sing-box 候选版本或现有配置检查失败，旧二进制未改动。"
+    return 1
+  fi
+  if ! install_atomic "$binary" "$SINGBOX_BIN" 0755; then rm -rf "$tmpdir"; return 1; fi
+  rm -rf "$tmpdir"
+  print_ok "sing-box 已安装到 $SINGBOX_BIN"
 }
 
 cloudflared_runtime_version_ok() {
   local file="$1"
   local expected="$2"
-  local actual
+  local actual output
   chmod 0755 "${file}" 2>/dev/null || return 1
-  actual="$("${file}" version 2>/dev/null | grep -oE '[0-9]{4}\.[0-9]+\.[0-9]+' | head -n 1 || true)"
+  output="$("${file}" version 2>/dev/null)" || return 1
+  actual="$(printf '%s\n' "$output" | sed -n 's/^cloudflared version \([0-9][0-9][0-9][0-9]\.[0-9][0-9]*\.[0-9][0-9]*\).*$/\1/p' | head -n 1)"
   [ "${actual}" = "${expected}" ]
 }
 
 # 尝试安装单个 cloudflared 版本；失败只返回 1，由调用方决定回退，绝不中途退出。
 install_cloudflared_candidate() {
-  local version="$1"
-  local expected="$2"
-  local verify_mode="$3"
-  local asset="$4"
-  local tmpfile
-  local -a urls=()
-
-  urls+=("https://github.com/cloudflare/cloudflared/releases/download/${version}/${asset}")
-  [ -n "${CLOUDFLARED_MIRROR_BASE:-}" ] && urls+=("${CLOUDFLARED_MIRROR_BASE}/${asset}")
-
+  local version="$1" expected="$2" verify_mode="$3" asset="$4" tmpfile
+  local -a urls=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
+  [ "$verify_mode" = sha256 ] && [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256。"; return 1; }
+  [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("${CLOUDFLARED_MIRROR_BASE}/$asset")
   tmpfile="$(mktemp)" || return 1
-  print_info "正在安装 cloudflared ${version}（${asset}）"
-  if ! download_file_multi "${tmpfile}" "${urls[@]}"; then
-    rm -f "${tmpfile}"
-    print_warn "下载 cloudflared ${version} 失败（已尝试 ${#urls[@]} 个源）。"
+  if ! download_file_multi "$tmpfile" "${urls[@]}" || ! sha256_matches "$tmpfile" "${expected,,}" || ! cloudflared_runtime_version_ok "$tmpfile" "$version"; then
+    rm -f "$tmpfile"
+    print_err "cloudflared 候选摘要、可执行性或版本检查失败；旧文件未改动。"
     return 1
   fi
-  if [ "${verify_mode}" = "sha256" ]; then
-    if ! sha256_matches "${tmpfile}" "${expected}"; then
-      rm -f "${tmpfile}"
-      print_warn "cloudflared ${version} SHA256 校验失败，已丢弃该文件。"
-      return 1
-    fi
-  elif ! cloudflared_runtime_version_ok "${tmpfile}" "${version}"; then
-    rm -f "${tmpfile}"
-    print_warn "cloudflared ${version} 运行时版本校验失败。"
-    return 1
-  fi
-  if ! install_atomic "${tmpfile}" "${CLOUDFLARED_BIN}" 0755; then
-    rm -f "${tmpfile}"
-    print_warn "写入 ${CLOUDFLARED_BIN} 失败。"
-    return 1
-  fi
-  rm -f "${tmpfile}"
-  if ! ensure_binary_runs "${CLOUDFLARED_BIN}" "cloudflared" version; then
-    return 1
-  fi
-  print_ok "cloudflared 已安装到 ${CLOUDFLARED_BIN}（${version}，校验：${verify_mode}）"
-  return 0
+  if ! install_atomic "$tmpfile" "$CLOUDFLARED_BIN" 0755; then rm -f "$tmpfile"; return 1; fi
+  rm -f "$tmpfile"
+  print_ok "cloudflared 已安装到 $CLOUDFLARED_BIN（$version，SHA256）"
 }
 
 install_cloudflared_bin() {
-  local arch asset fallback_version fallback_expected
-  local info latest_version latest_digest runtime_mode
-  arch="$(detect_arch)" || fatal "暂不支持当前 CPU 架构：$(uname -m)"
+  local arch asset version expected
+  arch="$(detect_arch)" || return 1
   asset="${CLOUDFLARED_ASSET[$arch]:-}"
-  [ -n "${asset}" ] || fatal "未配置 ${arch} 对应的 cloudflared 安装包。"
-  fallback_version="${CLOUDFLARED_FALLBACK_VERSION:-}"
-  fallback_expected="${CLOUDFLARED_SHA256[$arch]:-}"
-  runtime_mode="${CLOUDFLARED_ALLOW_RUNTIME_VERIFY:-0}"
-
-  # 最新版优先：能拿到 GitHub API 的版本+digest 时走完整 SHA256。
-  # 拿不到 digest 时不再 fail-closed 卡死安装，而是回退到固定版本（同样完整校验）——
-  # 这是"有时装不上"最常见的根因（API 被墙/限流/资产 digest 缺失）。
-  if [ "${CLOUDFLARED_LATEST:-false}" = "true" ]; then
-    info="$(cloudflared_latest_info "${asset}" 2>/dev/null || true)"
-    latest_version="${info%% *}"
-    if [ "${info}" = "${latest_version}" ]; then
-      latest_digest=""
-    else
-      latest_digest="${info#* }"
-    fi
-    if [ -n "${latest_version}" ] && [ -n "${latest_digest}" ]; then
-      print_info "cloudflared 官方最新版本：${latest_version}"
-      if install_cloudflared_candidate "${latest_version}" "${latest_digest}" sha256 "${asset}"; then
-        return 0
-      fi
-      print_warn "最新版 cloudflared ${latest_version} 安装失败，回退固定版本。"
-    elif [ -n "${latest_version}" ] && [ "${latest_version}" = "${fallback_version}" ] && [ -n "${fallback_expected}" ]; then
-      # 版本恰好等于固定回退版本：可用固定版本表的 digest 完整校验
-      if install_cloudflared_candidate "${latest_version}" "${fallback_expected}" sha256 "${asset}"; then
-        return 0
-      fi
-    elif [ -n "${latest_version}" ] && [ "${runtime_mode}" = "1" ]; then
-      print_warn "无法获取 cloudflared ${latest_version} 的官方 digest，按显式配置降级为运行时版本校验。"
-      if install_cloudflared_candidate "${latest_version}" "" runtime "${asset}"; then
-        return 0
-      fi
-    elif [ -n "${latest_version}" ]; then
-      print_warn "无法获取 cloudflared ${latest_version} 的可信 SHA256，回退固定版本 ${fallback_version:-（未配置）}。"
-    else
-      print_warn "无法获取 cloudflared 最新版本信息，回退固定版本 ${fallback_version:-（未配置）}。"
-    fi
+  version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
+  expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
+  if [ -z "$expected" ] && [ "$version" = "${CLOUDFLARED_FALLBACK_VERSION:-}" ]; then
+    expected="${CLOUDFLARED_SHA256[$arch]:-}"
   fi
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] && [ -n "$asset" ] || return 1
+  install_cloudflared_candidate "$version" "$expected" sha256 "$asset"
+}
 
-  if [ "${CLOUDFLARED_LATEST:-false}" != "true" ] && [ -n "${CLOUDFLARED_VERSION:-}" ] &&
-    [ "${CLOUDFLARED_VERSION}" != "${fallback_version}" ]; then
-    fatal "固定版本模式仅支持内置回退版本 ${fallback_version:-（未配置）}，请改用 CLOUDFLARED_LATEST=true。"
+install_core_apply() {
+  sync_project_assets_from_source || return 1
+  install_singbox_core || return 1
+  if argo_required; then install_cloudflared_bin || return 1; fi
+  ensure_low_memory_guard || return 1
+  render_config || return 1
+  if systemd_available; then
+    create_systemd_units || return 1
+  elif openrc_available; then
+    create_openrc_units && create_cron_watchdog || return 1
+  else
+    create_cron_watchdog || return 1
   fi
-
-  # 固定版本兜底（官方 → 本仓库镜像），摘要来自版本表，安全强度不降级。
-  if [ -n "${fallback_version}" ] && [ -n "${fallback_expected}" ]; then
-    if install_cloudflared_candidate "${fallback_version}" "${fallback_expected}" sha256 "${asset}"; then
-      return 0
-    fi
-    fatal "cloudflared 安装失败：最新版与固定版本 ${fallback_version} 均不可用（已尝试官方源与本仓库镜像）。"
-  fi
-  fatal "无法获取 cloudflared 可信版本/校验值，拒绝安装未校验的二进制。"
+  start_service && restart_all_argo_nodes && sanitize_permissions
 }
 
 install_core() {
-  acquire_lock
-  ensure_dependencies
-  init_storage
-  sync_project_assets_from_source
-  install_singbox_core
-  if argo_required; then
-    install_cloudflared_bin
-  else
-    print_info "未启用 Argo：跳过 cloudflared 安装（仅 Argo 节点需要，节省磁盘与内存）。"
-    cleanup_unused_cloudflared
+  acquire_lock || return 1
+  ensure_dependencies || { release_lock; return 1; }
+  init_storage || { release_lock; return 1; }
+  recover_script_update_transaction || { release_lock; return 1; }
+  begin_script_update_transaction || { release_lock; return 1; }
+  if ! install_core_apply || ! commit_script_update_transaction; then
+    rollback_script_update || print_err "安装恢复未完成，已保留快照。"
+    release_lock
+    return 1
   fi
-  ensure_low_memory_guard
-  render_config
-  apply_network_tune
-  if systemd_available; then
-    create_systemd_units
-  elif openrc_available; then
-    create_openrc_units
-    create_cron_watchdog
-  else
-    create_cron_watchdog
-  fi
-  start_service
-  restart_all_argo_nodes
-  sanitize_permissions
+  apply_network_tune || print_warn "服务已安装，但系统调优失败。"
   release_lock
 }
 
 update_script() {
-  local latest_tag
-  # 首选 GitHub API；不可用时回退 jsdelivr 镜像索引（只接受 v0.0.0 语义化 tag，
-  # 防止二进制镜像等特殊 tag 混入）
-  latest_tag="$(curl -fsSL --retry 2 --retry-delay 2 --max-time 20 -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null | jq -r '.tag_name // empty' 2>/dev/null || true)"
-  if [ -z "${latest_tag}" ]; then
-    latest_tag="$(curl -fsSL --retry 2 --max-time 20 "https://data.jsdelivr.com/v1/package/gh/${REPO_OWNER}/${REPO_NAME}" 2>/dev/null | jq -r '.versions[]? | select(type == "string" and test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null | head -n 1 || true)"
-    [ -n "${latest_tag}" ] && print_info "GitHub API 不可用，已经 jsdelivr 获取最新版本：${latest_tag}"
-  fi
-  [ -n "${latest_tag}" ] || {
-    print_err "无法获取最新发布版本（GitHub API 与 jsdelivr 均不可用）。"
-    return 1
-  }
-  # BUG-06：tag 会被拼进下载 URL，必须严格校验语义化版本，防止镜像返回的
-  # 异常值（如 latest/binary）把更新指向错误资产。
-  if ! [[ "${latest_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    print_err "检测到非法版本号：${latest_tag}，已取消更新。"
-    return 1
-  fi
-  acquire_lock
-  # 更新失败必须返回菜单，而不是让 fatal/exit 把交互会话一起带走
-  if ! install_release_bundle "${latest_tag}"; then
-    release_lock
-    print_err "更新失败，当前版本保持可用。"
-    return 1
-  fi
-  sanitize_permissions
-  # BUG-06：mtp.sh 也要跟随升级。旧实现只换 sb.sh/lib，mtp 长期停留在旧版本，
-  # 新版本对 mtp 的修复永远到不了已装机队。
-  if [ -f "${LIB_DIR}/../bin/mtp" ] || [ -x /usr/local/bin/mtp ]; then
-    if [ -f "${SOURCE_ROOT:-}/mtp.sh" ]; then
-      install_atomic "${SOURCE_ROOT}/mtp.sh" /usr/local/bin/mtp 0755 || print_warn "更新 mtp.sh 失败。"
+  local latest_tag="${1:-${SBM_UPDATE_VERSION:-}}" refs
+  # 常规 git 协议发现 tag；无 git 时必须显式指定，绝不调用发布 API。
+  if [ -z "$latest_tag" ]; then
+    if ! command_exists git; then
+      print_err "未安装 git；请设置 SBM_UPDATE_VERSION=vX.Y.Z 后重试。"
+      return 1
     fi
+    refs="$(git ls-remote --tags --refs "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" 2>/dev/null)" || return 1
+    latest_tag="$(printf '%s\n' "$refs" | sed -n 's@.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$@\1@p' | sort -V | tail -n 1)"
   fi
-  cleanup_unused_cloudflared || true
-  apply_network_tune || true
-  # 让运行中的服务与新版本文件保持一致（配置未变时仅为快速重启）
-  if [ -x "${SINGBOX_BIN}" ] && [ -f "${CONFIG_FILE}" ]; then
-    print_info "重启服务以应用新版本..."
-    start_service || true
-    restart_all_argo_nodes || true
+  if ! [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    print_err "无法获取合法目标版本，请设置 SBM_UPDATE_VERSION=vX.Y.Z。"
+    return 1
   fi
-  ensure_sub || true
+  acquire_lock || return 1
+  if ! recover_script_update_transaction || ! install_release_bundle "$latest_tag"; then
+    release_lock
+    print_err "项目更新失败，请检查上方恢复结果。"
+    return 1
+  fi
+  # 文件安装成功不等于服务可用：恢复原活动状态并传播所有必需健康检查失败。
+  if ! restore_service_runtime_state "$_INSTALL_ROLLBACK_DIR"; then
+    print_err "更新后服务或隧道健康校验失败，正在回滚。"
+    rollback_script_update || print_err "旧文件/运行状态恢复失败，已保留快照。"
+    release_lock
+    return 1
+  fi
+  if ! commit_script_update_transaction; then
+    rollback_script_update || true
+    release_lock
+    return 1
+  fi
+  ensure_sub || print_warn "项目已更新，但订阅刷新失败。"
   release_lock
-  print_ok "项目文件已更新到 ${latest_tag}"
+  print_ok "项目文件已更新到 $latest_tag"
   return 0
 }
 

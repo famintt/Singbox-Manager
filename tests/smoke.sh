@@ -66,8 +66,13 @@ esac
 # shellcheck source=../sb.sh
 source "${ROOT_DIR}/sb.sh"
 
+# Service lifecycle fixtures always use sandbox PIDs, even on a systemd/openrc host.
+# SBM_TEST_MODE skips readiness work; it does not isolate service-manager commands.
+systemd_available() { return 1; }
+openrc_available() { return 1; }
+
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.0" "v2.1.0" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.1" "v2.1.1" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 默认 Snell v6" 'grep -q '\''value="6" selected>v6'\'' "${ROOT_DIR}/interface/index.html"'
@@ -731,7 +736,7 @@ assert_eval_true "B3 非法间隔回退 30s" 'jq -e ".tcp_keep_alive == \"30s\""
 rm -f "${tmpcfg}"
 
 # --- B4/4.2：DNS 块（默认开启双源加密 DNS；dns_servers=off/none 整体关闭；
-#   strategy 跟随 ip_version；非法 scheme 不渲染） ---
+#   strategy 跟随 ip_version；非法 URL 明确失败，不回退默认） ---
 # 注意：env 赋值一律用“前缀+命令”形式，避免 eval 在顶层残留变量污染后续 render_config
 # 1.14.0 起服务器数含 bootstrap（域名型 server 的 domain_resolver），independent_cache 已移除
 assert_eval_true "B4 dns_servers 空 => 默认双源加密 DNS+bootstrap" '( render_dns_object ) | jq -e "(.dns.servers | length) == 3 and (.dns | has(\"independent_cache\") | not) and .dns.disable_cache == false and .dns.cache_capacity == 4096 and .dns.strategy == \"prefer_ipv4\""'
@@ -739,8 +744,10 @@ assert_eval_true "B4 双源显式渲染 dns 块(含 bootstrap)" '( dns_servers="
 assert_eval_true "B4 ip_version=6 => strategy ipv4_and_ipv6" '( ip_version=6 render_dns_object ) | jq -e ".dns.strategy == \"ipv4_and_ipv6\""'
 assert_eval_true "B4 dns_servers=off 整体关闭" '( dns_servers=off render_dns_object ) | jq -e "has(\"dns\") | not"'
 assert_eval_true "B4 dns_servers=none 整体关闭" '( dns_servers=none render_dns_object ) | jq -e "has(\"dns\") | not"'
-assert_eq "B4 非法 scheme 不渲染" "{}" "$(dns_servers='http://plain' render_dns_object)"
-assert_eq "B4 混入非法源整体不渲染" "{}" "$(dns_servers='https://1.1.1.1/dns-query,ftp://bad' render_dns_object)"
+assert_eval_false "B4 非法 scheme 明确失败" '( dns_servers="http://plain" render_dns_object >"${TEST_ROOT}/dns-invalid.json" )'
+assert_eval_true "B4 非法 scheme 不产生默认 DNS" '[ ! -s "${TEST_ROOT}/dns-invalid.json" ]'
+assert_eval_false "B4 混入非法源整体失败" '( dns_servers="https://1.1.1.1/dns-query,ftp://bad" render_dns_object >"${TEST_ROOT}/dns-invalid.json" )'
+assert_eval_true "B4 混入非法源不产生默认 DNS" '[ ! -s "${TEST_ROOT}/dns-invalid.json" ]'
 
 # --- A2：并行端口探活（桩函数：存活端口=11111 置于最后；死端口 sleep 超时后失败） ---
 assert_eval_true "A2 并行探活：存活端口在最后仍快速返回真（串行≈2s/并行≈1s）" '
@@ -912,33 +919,49 @@ assert_eq "net_tune_mtu 非法值不设置" "" "$(
 assert_eval_true "net_tune 测试模式跳过真实 sysctl/tc" 'apply_network_tune'
 assert_eval_true "watchdog fq 补齐在测试模式无副作用" 'reapply_net_tune_qdisc'
 
-# --- 端到端前置：清空状态 ---
+# --- 端到端前置：清空状态与前面单元 fixture 的孤儿证书 ---
 wipe_records
+cleanup_orphan_certs
 assert_eq "端到端前置清空" "0" "$(jq length "${NODES_FILE}")"
+assert_eq "端到端前置证书隔离" "0" "$(find "${CERT_DIR}" -type f | wc -l)"
 
 # ---------------------------------------------------------------------------
 # 一键安装（auto_install）端到端模拟：stub sing-box 二进制，覆盖 6 种协议
 # ---------------------------------------------------------------------------
 STUB_BIN="${TEST_ROOT}/bin"
 mkdir -p "${STUB_BIN}"
-cat >"${STUB_BIN}/sing-box" <<'EOF'
-#!/usr/bin/env bash
-case "${1:-}" in
-version) echo "sing-box version 1.14.0" ;;
-check) exit 0 ;;
-run) sleep 300 ;;
-generate)
-  shift
-  if [ "${1:-}" = "reality-keypair" ]; then
-    printf 'PrivateKey: %s\n' "$(openssl rand -base64 32 | tr -d '\n')"
-    printf 'PublicKey: %s\n' "$(openssl rand -base64 32 | tr -d '\n')"
-    exit 0
-  fi
-  exit 1
-  ;;
-*) exit 0 ;;
-esac
+# Use an actual executable so /proc/PID/exe identity checks remain enabled.
+# This tiny fixture never opens network ports; real core behavior is covered by accept-1.14.0.sh.
+if ! command -v cc >/dev/null 2>&1; then
+  printf 'smoke service fixture requires a C compiler (cc); run it in the Linux toolchain.\n' >&2
+  exit 2
+fi
+cat >"${STUB_BIN}/sing-box.c" <<'EOF'
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+  if (argc < 2) return 1;
+  if (strcmp(argv[1], "version") == 0) {
+    puts("sing-box version 1.14.0");
+    return 0;
+  }
+  if (strcmp(argv[1], "check") == 0) return 0;
+  if (strcmp(argv[1], "run") == 0) {
+    sleep(300);
+    return 0;
+  }
+  if (strcmp(argv[1], "generate") == 0 && argc > 2 &&
+      strcmp(argv[2], "reality-keypair") == 0) {
+    /* Fixed fixture values, used only with this check stub. */
+    puts("PrivateKey: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    puts("PublicKey: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=");
+    return 0;
+  }
+  return 1;
+}
 EOF
+cc -std=c99 -Wall -Wextra -o "${STUB_BIN}/sing-box" "${STUB_BIN}/sing-box.c"
 chmod 0755 "${STUB_BIN}/sing-box"
 export SINGBOX_BIN="${STUB_BIN}/sing-box"
 
@@ -972,8 +995,7 @@ assert_eval_true "WS inbound 全局带 0-RTT" 'jq -e ".inbounds[] | select(.tran
 assert_eval_true "HY2 限速 100/300 写入" 'jq -e ".inbounds[] | select(.type == \"hysteria2\" and .up_mbps == 100 and .down_mbps == 300)" "${CONFIG_FILE}" >/dev/null'
 assert_eval_true "TUIC inbound 不携带 0-RTT 字段" 'jq -e "[.inbounds[] | select(.type == \"tuic\") | has(\"zero_rtt_handshake\")] | all(. == false)" "${CONFIG_FILE}" >/dev/null'
 assert_eval_true "socks inbound 默认 keepalive \"30s\"" 'jq -e ".inbounds[] | select(.type == \"socks\" and .tcp_keep_alive == \"30s\" and (has(\"tcp_keep_alive_interval\") | not))" "${CONFIG_FILE}" >/dev/null'
-# stub 进程存活仅对"纯进程托管"环境有意义：systemd/openrc 下 sing-box 由系统管理器
-# 托管且不写 PID 文件（GitHub 托管 runner 即 systemd 环境），断言按环境跳过。
+# 服务 fixture 固定为 standalone；宿主 systemd/openrc 不影响真实 PID 存活验证。
 if ! systemd_available && ! openrc_available; then
   _stub_pid="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
   if [ -n "${_stub_pid}" ] && kill -0 "${_stub_pid}" 2>/dev/null; then
@@ -992,8 +1014,7 @@ else
   printf '[提示] systemd/openrc 托管环境：跳过 stub 进程存活断言\n' >&2
 fi
 
-# P1：热重载语义。standalone 沙箱下 stub(脚本) 与 sing-box 二进制身份不匹配，
-# 因此运行中路径验证"回退完整重启仍返回 0"；未运行路径验证"回退启动并写 PID"。
+# P1：重载走校验后完整重启；真实可执行 fixture 必须通过二进制身份与 PID 校验。
 if ! systemd_available && ! openrc_available; then
   _p="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
   if [ -n "${_p}" ] && kill -0 "${_p}" 2>/dev/null; then
@@ -1004,7 +1025,8 @@ if ! systemd_available && ! openrc_available; then
   else
     printf '[提示] 无运行 stub，跳过 P1 运行态断言\n' >&2
   fi
-  rm -f "${PID_FILE}"
+  # Stop the previous sandbox executable before simulating an absent instance.
+  kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}"
   assert_eval_false "P1 无实例时 running_singbox_pid 为空" 'running_singbox_pid'
   assert_eval_true "P1 未运行时 reload_service 回退完整启动" '
     reload_service
@@ -1021,12 +1043,21 @@ cp "${CONFIG_FILE}" "${TEST_ROOT}/config.before"
 assert_eval_false "check 失败 render_config 拒写" '( SINGBOX_BIN="/bin/false"; render_config )'
 assert_eval_true "check 失败保留旧配置" 'cmp -s "${CONFIG_FILE}" "${TEST_ROOT}/config.before"'
 
-# B4/4.2：DNS 块 e2e（默认 config 含双源加密 DNS；显式 dns_servers 渲染；off 关闭后还原）
+# B4/4.2：DNS 块 e2e（显式设置持久化；空环境继续使用已保存值；非法输入保留配置）
 assert_eval_true "默认 config 含双源加密 DNS 块+bootstrap" 'jq -e "(.dns.servers | length) == 3 and (.dns | has(\"independent_cache\") | not)" "${CONFIG_FILE}" >/dev/null'
-assert_eval_true "DNS 显式单源渲染 dns 块(含 bootstrap)" 'dns_servers="https://1.1.1.1/dns-query" render_config; jq -e "(.dns.servers | length) == 2 and .dns.strategy == \"prefer_ipv4\"" "${CONFIG_FILE}" >/dev/null'
+assert_eval_true "DNS 显式单源渲染 dns 块(含 bootstrap)" 'dns_servers="https://1.1.1.1/dns-query" render_config && jq -e "(.dns.servers | length) == 2 and .dns.strategy == \"prefer_ipv4\"" "${CONFIG_FILE}" >/dev/null'
 dns_servers="" render_config
-assert_eval_true "DNS 关闭(off)后还原默认双源" 'dns_servers=off render_config; jq -e "has(\"dns\") | not" "${CONFIG_FILE}" >/dev/null'
+assert_eval_true "DNS 空环境保留已保存单源" 'jq -e "(.dns.servers | length) == 2" "${CONFIG_FILE}" >/dev/null'
+assert_eval_true "DNS 显式 off 关闭" 'dns_servers=off render_config && jq -e "has(\"dns\") | not" "${CONFIG_FILE}" >/dev/null'
 dns_servers="" render_config
+assert_eval_true "DNS 空环境保留已保存 off" 'jq -e "has(\"dns\") | not" "${CONFIG_FILE}" >/dev/null'
+_smoke_dns_default="$(settings_schema | jq -r '.dns_servers.default')"
+dns_servers="${_smoke_dns_default}" render_config
+cp "${CONFIG_FILE}" "${TEST_ROOT}/config.before-invalid-dns"
+for _dns_invalid in "http://plain" "https://1.1.1.1/dns-query,ftp://bad"; do
+  assert_eval_false "DNS 非法 URL 拒绝渲染 ${_dns_invalid}" 'dns_servers="${_dns_invalid}" render_config'
+  assert_eval_true "DNS 非法 URL 保留配置 ${_dns_invalid}" 'cmp -s "${CONFIG_FILE}" "${TEST_ROOT}/config.before-invalid-dns"'
+done
 
 # sbm sub：base64 订阅输出（6 节点）
 assert_eval_true "sub 输出非空 base64" 'c="$(sub_command)"; [ "${#c}" -gt 100 ] && [[ "${c}" =~ ^[A-Za-z0-9+/=]+$ ]]'
@@ -1101,7 +1132,7 @@ assert_eq "默认 Snell 节点名保留机器名大小写" "Td-Snell" "$(jq -r '
 # 节点显示名：机器名原样保留，协议名固定大小写，不强制大写机器名。
 assert_eq "命名：小写机器名+Reality" "hk-yt-Reality" "$(ENV_NAME=hk-yt node_display_name Reality)"
 assert_eq "命名：大小写机器名+AnyTLS" "HK-YT-AnyTLS" "$(ENV_NAME=HK-YT node_display_name AnyTLS)"
-assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME= node_display_name TUIC)"
+assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME='' node_display_name TUIC)"
 assert_eq "命名：Snell" "MiXeD-Snell" "$(ENV_NAME=MiXeD node_display_name Snell)"
 
 

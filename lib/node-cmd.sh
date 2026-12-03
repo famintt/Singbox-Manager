@@ -4,31 +4,54 @@ set -eEuo pipefail
 umask 077
 
 wipe_records() {
-  local tmp
-  tmp="$(mktemp "${BASE_DIR}/.nodes.XXXXXX")"
-  printf '{}\n' >"${tmp}" && chmod 600 "${tmp}" && mv "${tmp}" "${NODES_FILE}"
-  tmp="$(mktemp "${BASE_DIR}/.secrets.XXXXXX")"
-  printf '{}\n' >"${tmp}" && chmod 600 "${tmp}" && mv "${tmp}" "${SECRETS_FILE}"
+  local file tmp
+  for file in "$NODES_FILE" "$SECRETS_FILE"; do
+    tmp="$(mktemp "${BASE_DIR}/.records.XXXXXX")" || return 1
+    if ! printf '{}\n' >"$tmp" || ! chmod 600 "$tmp" || ! mv "$tmp" "$file"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  done
   invalidate_port_caches
 }
 
-delete_all_nodes() {
-  local tag cert_file key_file
-  init_storage
-  acquire_lock
-  backup_state >/dev/null
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    stop_argo_node "${tag}"
-    cert_file="$(node_value "${tag}" "certificate_path")"
-    key_file="$(node_value "${tag}" "key_path")"
-    remove_node_certificates "${tag}" "${cert_file}" "${key_file}"
-  done < <(iter_node_tags)
-  wipe_records
-  render_config
-  reload_service
-  sanitize_permissions
+rollback_node_deletion() {
+  rollback_auto_install || print_err "删除失败且恢复未完成，事务标记已保留。"
   release_lock
+}
+
+remove_node_certificates_checked() {
+  local tag="$1" cert_file="$2" key_file="$3" path
+  remove_node_certificates "$tag" "$cert_file" "$key_file" || return 1
+  # The legacy helper can mask failure removing the first file; verify both managed paths.
+  for path in "$cert_file" "$key_file"; do
+    if [ -n "$path" ] && managed_cert_path "$tag" "$path" && { [ -e "$path" ] || [ -L "$path" ]; }; then
+      return 1
+    fi
+  done
+}
+
+delete_all_nodes() {
+  local tag cert_file key_file tags snapshot
+  init_storage || return 1
+  acquire_lock || return 1
+  if ! snapshot="$(backup_state)" || ! begin_auto_install_transaction "$snapshot"; then
+    release_lock || true
+    return 1
+  fi
+  tags="$(iter_node_tags)" || { rollback_node_deletion || true; return 1; }
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    stop_argo_node "$tag" || { rollback_node_deletion || true; return 1; }
+    cert_file="$(node_value "$tag" certificate_path)" || { rollback_node_deletion || true; return 1; }
+    key_file="$(node_value "$tag" key_path)" || { rollback_node_deletion || true; return 1; }
+    remove_node_certificates_checked "$tag" "$cert_file" "$key_file" || { rollback_node_deletion || true; return 1; }
+  done <<<"$tags"
+  if ! wipe_records || ! render_config || ! reload_service || ! sanitize_permissions || ! commit_auto_install_transaction; then
+    rollback_node_deletion || true
+    return 1
+  fi
+  release_lock || return 1
   print_ok "已删除全部节点（含证书）并重启服务。"
 }
 
@@ -121,31 +144,42 @@ list_nodes() {
 }
 
 delete_node() {
-  local tag protocol cert_file key_file
-  init_storage
+  local tag protocol cert_file key_file snapshot
+  init_storage || return 1
   tag="$(select_node_tag)" || {
     print_warn "没有可选节点，或输入的编号无效。"
     return 0
   }
-
-  protocol="$(node_value "$tag" "protocol")"
   if ! confirm_yes "确认删除节点 ${tag} 吗？"; then
     return 0
   fi
 
-  acquire_lock
-  cert_file="$(node_value "$tag" "certificate_path")"
-  key_file="$(node_value "$tag" "key_path")"
-  if [ "${protocol}" = "vless-argo" ]; then
-    stop_argo_node "$tag"
+  acquire_lock || return 1
+  # Selection precedes confirmation; check again under the lock in case another command changed it.
+  if ! json_has_record "$NODES_FILE" "$tag"; then
+    release_lock || true
+    return 1
   fi
-  delete_node_records "$tag"
-  remove_node_certificates "$tag" "$cert_file" "$key_file"
-  invalidate_port_caches
-  render_config || true
-  reload_service || true
-  sanitize_permissions
-  release_lock
+  if ! snapshot="$(backup_state)" || ! begin_auto_install_transaction "$snapshot"; then
+    release_lock || true
+    return 1
+  fi
+  protocol="$(node_value "$tag" protocol)" || { rollback_node_deletion || true; return 1; }
+  cert_file="$(node_value "$tag" certificate_path)" || { rollback_node_deletion || true; return 1; }
+  key_file="$(node_value "$tag" key_path)" || { rollback_node_deletion || true; return 1; }
+  if [ "$protocol" = vless-argo ]; then
+    stop_argo_node "$tag" || { rollback_node_deletion || true; return 1; }
+  fi
+  # Legacy record helpers invalidate caches after writes and can mask an earlier write failure.
+  if ! delete_node_records "$tag" || ! jq -e --arg tag "$tag" 'has($tag) | not' "$NODES_FILE" >/dev/null || ! jq -e --arg tag "$tag" 'has($tag) | not' "$SECRETS_FILE" >/dev/null; then
+    rollback_node_deletion || true
+    return 1
+  fi
+  if ! remove_node_certificates_checked "$tag" "$cert_file" "$key_file" || ! invalidate_port_caches || ! render_config || ! reload_service || ! sanitize_permissions || ! commit_auto_install_transaction; then
+    rollback_node_deletion || true
+    return 1
+  fi
+  release_lock || return 1
   print_ok "已删除节点：${tag}"
 }
 

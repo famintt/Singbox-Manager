@@ -35,15 +35,33 @@ sub_mode() {
   esac
 }
 
-sub_worker_base() {
-  local base
-  base="$(manager_env_or_setting "sub_domain" "")"
-  [ -n "${base}" ] || return 1
-  case "${base}" in
-  http://* | https://*) ;;
-  *) base="https://${base}" ;;
+# Bearer 和节点内容只通过 HTTPS 发送。HTTP 必须显式启用且目标是字面 loopback；
+# 拒绝 userinfo、query、fragment 和控制字符，避免 URL 中藏入秘密/混淆 authority。
+sub_validate_base_url() {
+  local base="$1" rest authority host port=''
+  [ -n "$base" ] || return 1
+  case "$base" in
+    *[[:space:][:cntrl:]]* | *'\'* | *'@'* | *'?'* | *'#'*) return 1 ;;
   esac
+  case "$base" in https://* | http://*) ;; *://*) return 1 ;; *) base="https://$base" ;; esac
+  rest="${base#*://}"; authority="${rest%%/*}"
+  if [[ "$authority" =~ ^\[([[:xdigit:]:]+)\](:([0-9]+))?$ ]]; then
+    host="[${BASH_REMATCH[1]}]"; port="${BASH_REMATCH[3]}"
+    [[ "$host" == *:* ]] || return 1
+  elif [[ "$authority" =~ ^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?)(:([0-9]+))?$ ]]; then
+    host="${BASH_REMATCH[1],,}"; port="${BASH_REMATCH[4]}"
+  else return 1; fi
+  if [ -n "$port" ]; then
+    [ "${#port}" -le 5 ] && [ "$((10#$port))" -ge 1 ] && [ "$((10#$port))" -le 65535 ] || return 1
+  fi
+  if [[ "$base" == http://* ]]; then
+    [ "$(manager_env_or_setting sub_allow_http_loopback 0)" = 1 ] || return 1
+    case "$host" in 127.0.0.1 | localhost | '[::1]') ;; *) return 1 ;; esac
+  fi
   printf '%s' "${base%/}"
+}
+sub_worker_base() {
+  sub_validate_base_url "$(manager_env_or_setting sub_domain '')"
 }
 
 # A05：上报（写）与订阅读取（读）分离。只给读取方 sub_read_token 时，
@@ -77,14 +95,116 @@ sub_token_is_split() {
     [ -n "$(manager_env_or_setting "sub_read_token" "")" ]
 }
 
+# 独立于显示名/旧 slug 的稳定身份；第一次以 noclobber 发布，避免并发生成不同 ID。
+# 已配置 sub_machine 仍作为路由别名使用，不自动迁移/重命名远端数据。
+sub_machine_id() {
+  local id file dir
+  id="$(get_setting sub_machine_id '')"
+  if [ -n "$id" ]; then
+    [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$ ]] || return 1
+    printf '%s' "$id"; return 0
+  fi
+  dir="$(sub_dir)"; file="$dir/machine-id"
+  ensure_dir_mode "$dir" 700 || return 1
+  if [ ! -e "$file" ]; then
+    id="sbm-$(generate_hex 16)" || return 1
+    [[ "$id" =~ ^sbm-[0-9a-f]{32}$ ]] || return 1
+    (umask 077; set -o noclobber; printf '%s\n' "$id" >"$file") 2>/dev/null || [ -e "$file" ] || return 1
+  fi
+  [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
+  id="$(cat -- "$file")" || return 1
+  [[ "$id" =~ ^sbm-[0-9a-f]{32}$ ]] || return 1
+  chmod 600 "$file" || return 1
+  set_setting sub_machine_id "$id" || return 1
+  printf '%s' "$id"
+}
+# 迁移证据只从当前用户私有的常规文件读取，符号链接/可被其他用户读写的缓存不可信。
+sub_route_state_file_safe() {
+  local file="$1" owner mode
+  [ ! -L "$file" ] && [ -f "$file" ] && [ -r "$file" ] || return 1
+  owner="$(stat -c %u -- "$file" 2>/dev/null)" && mode="$(stat -c %a -- "$file" 2>/dev/null)" || return 1
+  [[ "$owner" =~ ^[0-9]+$ && "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
+  [ "$owner" = "$EUID" ] && [ "$((8#$mode & 077))" -eq 0 ]
+}
+# 返回 0=相符的旧缓存，1=没有 URL，2=有历史但证据不可信。永不打印 URL/token。
+sub_cached_route_url() {
+  local file cached='' saved present=0 size
+  file="$(sub_url_file)"; saved="$(get_setting sub_url '')" || return 2
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    sub_route_state_file_safe "$file" || return 2
+    size="$(wc -c <"$file")" || return 2
+    [ "$size" -gt 0 ] && [ "$size" -le 8192 ] || return 2
+    cached="$(cat -- "$file")" || return 2
+    [ -n "$cached" ] || return 2
+    present=1
+  fi
+  if [ -n "$saved" ]; then
+    [ "$present" = 0 ] || [ "$cached" = "$saved" ] || return 2
+    cached="$saved"; present=1
+  fi
+  [ "$present" = 1 ] || return 1
+  [ "${#cached}" -le 8192 ] || return 2
+  case "$cached" in *[[:space:][:cntrl:]]* | *'\'*) return 2 ;; esac
+  printf '%s' "$cached"
+}
+sub_machine_legacy_alias() {
+  local cached rc=0 key previous mode base prefix rest alias read_token hash
+  cached="$(sub_cached_route_url)" || rc=$?
+  if [ "$rc" = 1 ]; then
+    # 丢了 URL 的成功状态也不是新安装，不得静默另开 ID 路由。
+    for key in sub_hash sub_links_hash; do [ -z "$(get_setting "$key" '')" ] || return 2; done
+    for previous in "$(sub_dir)/last-uploaded.txt" "$(sub_dir)"/last-uploaded.*.txt; do
+      [ ! -e "$previous" ] && [ ! -L "$previous" ] || return 2
+    done
+    return 1
+  fi
+  [ "$rc" = 0 ] || return 2
+  mode="$(sub_mode)"
+  case "$mode" in
+    worker)
+      base="$(sub_worker_base)" || return 2
+      prefix="$base/sub/"; [[ "$cached" == "$prefix"* ]] || return 2
+      rest="${cached#"$prefix"}"; alias="${rest%%/*}"
+      [[ "$alias" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || return 2
+      read_token="$(sub_read_token)"; [ -n "$read_token" ] || read_token="$(sub_worker_token)"
+      [ -n "$read_token" ] && [ "$cached" = "$prefix$alias/$(url_encode "$read_token")" ] || return 2
+      hash="$(get_setting sub_hash '')"; [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 2
+      ;;
+    substore)
+      # native 的下载链接可能只含 opaque token，不能据此推断 source id。
+      case "$(substore_api)" in official | '') ;; *) return 2 ;; esac
+      [ "$(manager_env_or_setting sub_shared '')" != 1 ] || return 2
+      base="$(substore_base)" || return 2
+      prefix="$base/download/"; [[ "$cached" == "$prefix"* ]] || return 2
+      rest="${cached#"$prefix"}"; alias="${rest%%\?*}"
+      [[ "$alias" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || return 2
+      [ "$cached" = "$prefix$alias?target=$(url_encode "$(substore_target)")" ] || return 2
+      # 旧成功本机快照及保存 hash 把目标缓存与本机历史相互绑定。
+      hash="$(get_setting sub_links_hash '')"; [[ "$hash" =~ ^[0-9a-f]{64}$ ]] || return 2
+      previous="$(substore_last_uploaded_file)"
+      sub_route_state_file_safe "$previous" && [ "$(sub_content_hash "$previous")" = "$hash" ] || return 2
+      substore_import_legacy_snapshot "$alias" "$previous" "$hash" || return 2
+      ;;
+    *) return 2 ;;
+  esac
+  set_setting sub_machine "$alias" || return 2
+  printf '%s' "$alias"
+}
 sub_machine() {
-  local raw
-  raw="$(manager_env_or_setting "sub_machine" "")"
-  [ -n "${raw}" ] || raw="$(manager_env_or_setting "name" "")"
-  [ -n "${raw}" ] || raw="$(hostname 2>/dev/null || printf 'node')"
-  raw="$(printf '%s' "${raw}" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
-  [ -n "${raw}" ] || raw="node"
-  printf '%s' "${raw:0:64}"
+  local raw rc=0
+  raw="$(manager_env_or_setting sub_machine '')"
+  if [ -n "$raw" ]; then
+    # 与旧版相同的显式 slug 规则；已保存的旧别名继续定位原订阅。
+    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+    [ -n "$raw" ] || raw=node
+    printf '%s' "${raw:0:64}"; return 0
+  fi
+  raw="$(sub_machine_legacy_alias)" || rc=$?
+  case "$rc" in
+    0) printf '%s' "$raw" ;;
+    1) sub_machine_id ;;
+    *) print_err '已有订阅状态但无法验证旧后端/目标归属；已保留旧缓存并拒绝切换路由，请显式配置正确的 sub_machine。'; return 1 ;;
+  esac
 }
 
 sub_content_hash() {
@@ -102,7 +222,7 @@ sub_content_hash() {
 sub_report() {
   local base token read_token machine file url header_file response_file status hash links_hash
   base="$(sub_worker_base)" || {
-    print_err "订阅设置缺少域名（sub_domain）。"
+    print_err "订阅后端地址无效；需要 HTTPS，HTTP loopback 须显式 sub_allow_http_loopback=1。"
     return 1
   }
   token="$(sub_worker_token)"
@@ -113,7 +233,8 @@ sub_report() {
   if ! sub_token_is_split; then
     print_warn "当前仅配置了单一 sub_token（读写同权）。建议分别设置 sub_report_token/sub_read_token。"
   fi
-  machine="$(sub_machine)"
+  sub_machine_id >/dev/null || { print_err "无法保存订阅稳定机器 ID。"; return 1; }
+  machine="$(sub_machine)" || return 1
   file="$(sub_file)"
   [ -s "${file}" ] || {
     print_err "订阅文件不存在：${file}"
@@ -138,7 +259,9 @@ sub_report() {
     -X POST -H "@${header_file}" --data-binary "@${file}" \
     "${base}/api/v1/report/${machine}" 2>/dev/null || true)"
   if [ "${status}" != "200" ]; then
-    print_err "订阅上报失败（HTTP ${status:-000}）：$(head -c 300 "${response_file}" 2>/dev/null || true)"
+    print_err "订阅上报失败（HTTP ${status:-000}）；响应内容不写入默认日志。"
+    sub_diagnostic_summary response "$response_file"
+    sub_debug_capture "$file" "$response_file" || true
     rm -f "${header_file}" "${response_file}"
     return 1
   fi
@@ -358,8 +481,8 @@ sub_start() {
     return 0
   fi
   if [ "$(sub_mode)" = "substore" ]; then
-    # 上报/校验失败时清掉旧链接，避免把其它模式遗留地址当成当前结果。
-    if ! sub_report_substore; then rm -f -- "$(sub_url_file)"; return 1; fi
+    # 失败/迁移歧义不得删除已缓存路由；调用方用返回值判断本次上报失败。
+    sub_report_substore || return 1
     return 0
   fi
   sub_http_start || return 1

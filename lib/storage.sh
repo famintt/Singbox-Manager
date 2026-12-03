@@ -52,97 +52,133 @@ sanitize_permissions() {
   find "${RUNTIME_DIR}" -type f -exec chmod 600 {} \; 2>/dev/null || true
 }
 
-acquire_lock() {
-  local start_time now
-  init_storage
+# mkdir fallback records boot id and /proc start time; age is never ownership proof.
+lock_process_identity() {
+  local pid="$1" stat_line boot
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  [ -r "/proc/$pid/stat" ] && [ -r /proc/sys/kernel/random/boot_id ] || return 1
+  IFS= read -r stat_line 2>/dev/null <"/proc/$pid/stat" || return 1
+  IFS= read -r boot </proc/sys/kernel/random/boot_id || return 1
+  stat_line="${stat_line##*) }"
+  local -a fields
+  read -r -a fields <<<"$stat_line"
+  [ -n "${fields[19]:-}" ] || return 1
+  printf '%s %s %s' "$pid" "$boot" "${fields[19]}"
+}
 
-  if [ "${LOCK_HELD}" = true ]; then
-    return 0
+# A fallback directory is a permanent rendezvous, not the lock itself. Every claimant
+# publishes its identity in the directory name before choosing a bakery ticket.
+# Crashes before ticket publication are therefore attributable; no reaper mutex is needed.
+lock_fallback_owner_alive() {
+  local owner="$1" pid current
+  read -r pid _ <<<"$owner"
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+  current="$(lock_process_identity "$pid" 2>/dev/null || true)"
+  if [ -n "$current" ]; then [ "$current" = "$owner" ]; return $?; fi
+  kill -0 "$pid" 2>/dev/null || [ -d "/proc/$pid" ]
+}
+
+try_acquire_fallback_lock() {
+  local self_pid="${BASHPID}" identity entry other owner number max=0 mine pid
+  identity="$(lock_process_identity "$self_pid")" || return 1
+  mkdir -p "${LOCK_DIR_FALLBACK}" || return 1
+  # Respect an owner recorded by the previous protocol; ownerless directories are unlocked.
+  if [ -r "${LOCK_DIR_FALLBACK}/owner" ]; then
+    IFS= read -r owner <"${LOCK_DIR_FALLBACK}/owner" || owner=""
+    if lock_fallback_owner_alive "$owner"; then return 1; fi
   fi
-
-  start_time="$(date +%s)"
-  if command_exists flock; then
-    # A07：锁必须记归属者。命令替换/basename 等子 shell 会继承 LOCK_HELD=true，
-    # 若它们也调用 release_lock，就会把父进程持有的锁提前释放（事务失去保护）。
-    LOCK_OWNER_PID="${BASHPID}"
-    exec {LOCK_FD}>"${LOCK_FILE}"
-    while ! flock -n "${LOCK_FD}"; do
-      now="$(date +%s)"
-      if [ $((now - start_time)) -ge "${LOCK_TIMEOUT}" ]; then
-        fatal "在 ${LOCK_TIMEOUT} 秒内无法获取锁。"
-      fi
-      sleep 1
-    done
-  else
-    while ! mkdir "${LOCK_DIR_FALLBACK}" 2>/dev/null; do
-      now="$(date +%s)"
-      if [ $((now - start_time)) -ge "${LOCK_TIMEOUT}" ]; then
-        fatal "在 ${LOCK_TIMEOUT} 秒内无法获取锁。"
-      fi
-      # 陈旧锁自愈：持有 mkdir 锁的进程死亡不会自动释放，
-      # 锁目录年龄超过 4 倍超时即判定为残留并强制清除
-      local lock_age
-      lock_age="$(stat -c %Y "${LOCK_DIR_FALLBACK}" 2>/dev/null || printf 0)"
-      now="$(date +%s)"
-      if [ "$((now - lock_age))" -gt "$((LOCK_TIMEOUT * 4))" ]; then
-        print_warn "检测到陈旧锁目录，强制清除：${LOCK_DIR_FALLBACK}"
-        rm -rf "${LOCK_DIR_FALLBACK}"
-        continue
-      fi
-      sleep 1
-    done
+  entry="${LOCK_DIR_FALLBACK}/ticket.${identity// /.}"
+  mkdir "$entry" 2>/dev/null || return 1
+  for other in "${LOCK_DIR_FALLBACK}/ticket."*; do
+    [ -d "$other" ] || continue
+    owner="${other##*/ticket.}" owner="${owner//./ }"
+    lock_fallback_owner_alive "$owner" || continue
+    number=""
+    [ ! -r "$other/number" ] || IFS= read -r number 2>/dev/null <"$other/number" || true
+    [[ "$number" =~ ^[1-9][0-9]{0,8}$ ]] || continue
+    [ "$number" -le "$max" ] || max="$number"
+  done
+  mine=$((max + 1))
+  if ! printf '%s\n' "$mine" >"$entry/number.tmp" || ! mv "$entry/number.tmp" "$entry/number"; then
+    rm -rf -- "$entry"
+    return 1
   fi
+  for other in "${LOCK_DIR_FALLBACK}/ticket."*; do
+    [ -d "$other" ] && [ "$other" != "$entry" ] || continue
+    owner="${other##*/ticket.}" owner="${owner//./ }"
+    lock_fallback_owner_alive "$owner" || continue
+    pid="${owner%% *}"
+    number=""
+    [ ! -r "$other/number" ] || IFS= read -r number 2>/dev/null <"$other/number" || true
+    # A live chooser or an earlier ticket has priority. Never remove its files.
+    if ! [[ "$number" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$number" -lt "$mine" ] || { [ "$number" -eq "$mine" ] && [ "$pid" -lt "$self_pid" ]; }; then
+      rm -rf -- "$entry"
+      return 1
+    fi
+  done
+  LOCK_TICKET="$entry"
+}
 
-  LOCK_OWNER_PID="${BASHPID}"
-  LOCK_HELD=true
+# Retained for older persisted recovery helpers: dead records do not block ticket acquisition.
+reclaim_dead_fallback_lock() {
+  local owner=""
+  [ ! -r "${LOCK_DIR_FALLBACK}/owner" ] || IFS= read -r owner <"${LOCK_DIR_FALLBACK}/owner" || true
+  ! lock_fallback_owner_alive "$owner"
 }
 
 try_acquire_lock() {
-  init_storage
-
-  if [ "${LOCK_HELD}" = true ]; then
-    return 0
+  init_storage || return 1
+  if [ "${LOCK_HELD:-false}" = true ]; then
+    lock_owned_by_self
+    return $?
   fi
-
   if command_exists flock; then
     exec {LOCK_FD}>"${LOCK_FILE}" || return 1
     if ! flock -n "${LOCK_FD}" 2>/dev/null; then
-      eval "exec ${LOCK_FD}>&-" 2>/dev/null || true
+      exec {LOCK_FD}>&-
       LOCK_FD=""
       return 1
     fi
   else
-    mkdir "${LOCK_DIR_FALLBACK}" 2>/dev/null || return 1
+    try_acquire_fallback_lock || return 1
   fi
-
   LOCK_OWNER_PID="${BASHPID}"
   LOCK_HELD=true
-  return 0
 }
 
-# A07：只有锁的持有进程才能释放锁；子 shell 继承的 LOCK_HELD 不得据此放锁。
+acquire_lock() {
+  local start_time now
+  if [ "${LOCK_HELD:-false}" = true ]; then
+    lock_owned_by_self || return 1
+    return 0
+  fi
+  start_time="$(date +%s)"
+  until try_acquire_lock; do
+    now="$(date +%s)"
+    if [ $((now - start_time)) -ge "${LOCK_TIMEOUT}" ]; then
+      print_err "在 ${LOCK_TIMEOUT} 秒内无法获取锁。"
+      return 1
+    fi
+    sleep 1
+  done
+}
+
 lock_owned_by_self() {
-  [ "${LOCK_HELD}" = true ] || return 1
-  [ -z "${LOCK_OWNER_PID:-}" ] && return 0
-  [ "${LOCK_OWNER_PID}" = "${BASHPID}" ]
+  [ "${LOCK_HELD:-false}" = true ] && [ "${LOCK_OWNER_PID:-}" = "${BASHPID}" ]
 }
 
 release_lock() {
-  if [ "${LOCK_HELD}" != true ]; then
-    return 0
-  fi
-  if ! lock_owned_by_self; then
-    return 0
-  fi
-
-  if command_exists flock && [ -n "${LOCK_FD}" ]; then
+  lock_owned_by_self || return 0
+  if [ -n "${LOCK_FD:-}" ]; then
     flock -u "${LOCK_FD}" || true
-    eval "exec ${LOCK_FD}>&-"
+    exec {LOCK_FD}>&-
     LOCK_FD=""
   else
-    rmdir "${LOCK_DIR_FALLBACK}" 2>/dev/null || true
+    if [ -n "${LOCK_TICKET:-}" ]; then
+      rm -rf -- "$LOCK_TICKET" || return 1
+      LOCK_TICKET=""
+    fi
   fi
-
   LOCK_HELD=false
   LOCK_OWNER_PID=""
 }
@@ -285,72 +321,134 @@ reconcile_state() {
   return 0
 }
 
-backup_state() {
-  local backup_dir tmpdir f
-  backup_dir="${BASE_DIR}/backups/$(date +%Y%m%d-%H%M%S)-$(printf '%04d' $((RANDOM % 10000)))-$$"
-  ensure_dir_mode "${BASE_DIR}/backups" 700
-  tmpdir="$(mktemp -d "${BASE_DIR}/backups/.staging.XXXXXX")" || return 1
-  mkdir -p "${tmpdir}/certs" && chmod 700 "${tmpdir}/certs"
-
+validate_snapshot_content() {
+  local dir="$1" f cert key rel_cert rel_key cert_pub key_pub pairs symlinks
   for f in nodes.json secrets.json config.json settings.json; do
-    [ -f "${BASE_DIR}/${f}" ] && cp "${BASE_DIR}/${f}" "${tmpdir}/${f}" && chmod 600 "${tmpdir}/${f}"
+    [ -f "$dir/$f" ] && [ ! -L "$dir/$f" ] || return 1
+    # A file must contain exactly one document; jq -e alone accepts its last result.
+    jq -s -e 'length == 1 and (.[0] | type == "object")' "$dir/$f" >/dev/null 2>&1 || return 1
   done
-  # 证书/私钥（仅当存在）一并纳入，恢复时可完整回滚
-  if [ -d "${CERT_DIR}" ]; then
-    find "${CERT_DIR}" -maxdepth 1 -type f \( -name '*.crt' -o -name '*.key' \) -exec cp {} "${tmpdir}/certs/" \; 2>/dev/null || true
+  for f in nodes.json secrets.json; do
+    jq -e 'all(.[]; type == "object")' "$dir/$f" >/dev/null 2>&1 || return 1
+  done
+  [ -d "$dir/certs" ] && [ ! -L "$dir/certs" ] || return 1
+  symlinks="$(find "$dir/certs" -type l -print -quit)" || return 1
+  [ -z "$symlinks" ] || return 1
+  # Capture jq status before iterating. A failing process substitution must never look like no certificates.
+  pairs="$(jq -r 'to_entries[].value | select((.certificate_path // .cert_file // "") != "" or (.key_path // .key_file // "") != "") | [(.certificate_path // .cert_file // ""), (.key_path // .key_file // "")] | @tsv' "$dir/nodes.json")" || return 1
+  if [ -n "$pairs" ]; then
+    while IFS=$'\t' read -r cert key; do
+      [ -n "$cert" ] && [ -n "$key" ] || return 1
+      case "$cert" in "${CERT_DIR}/"*) rel_cert="${cert#"${CERT_DIR}/"}" ;; *) return 1 ;; esac
+      case "$key" in "${CERT_DIR}/"*) rel_key="${key#"${CERT_DIR}/"}" ;; *) return 1 ;; esac
+      case "/$rel_cert/$rel_key/" in *'/../'*|*'/./'*) return 1 ;; esac
+      [ -s "$dir/certs/$rel_cert" ] && [ -s "$dir/certs/$rel_key" ] || return 1
+      openssl x509 -in "$dir/certs/$rel_cert" -noout >/dev/null 2>&1 || return 1
+      cert_pub="$(openssl x509 -in "$dir/certs/$rel_cert" -pubkey -noout 2>/dev/null)" || return 1
+      key_pub="$(openssl pkey -in "$dir/certs/$rel_key" -pubout 2>/dev/null)" || return 1
+      [ -n "$cert_pub" ] && [ "$cert_pub" = "$key_pub" ] || return 1
+    done <<<"$pairs"
   fi
-  chmod 700 "${BASE_DIR}/backups" 2>/dev/null || true
-  if ! mv "${tmpdir}" "${backup_dir}"; then
-    rm -rf "${tmpdir}"
-    return 1
-  fi
-
-  # P3：BusyBox 的 xargs 不支持 -r，空输入会执行 rm -rf（无参数误报）；显式判空。
-  local old_backups
-  old_backups="$(find "${BASE_DIR}/backups" -mindepth 1 -maxdepth 1 ! -name '.staging.*' -type d 2>/dev/null | sort -r | tail -n +11)"
-  if [ -n "${old_backups}" ]; then
-    printf '%s\n' "${old_backups}" | while IFS= read -r f; do
-      [ -n "${f}" ] && rm -rf "${f}"
-    done
-  fi
-  printf '%s' "${backup_dir}"
+  return 0
 }
 
-# A07：按指定快照回滚。事务失败时旧实现取"最新备份"，若期间有并发/多次备份，
-# 恢复到的可能不是本次事务开始前的状态，等于回到别人的中间态。
-restore_snapshot() {
-  local latest="$1" f
-  if [ -z "${latest}" ] || [ ! -d "${latest}" ]; then
-    print_err "指定的状态快照不存在：${latest:-<空>}"
-    return 1
-  fi
-  for f in nodes.json secrets.json config.json settings.json; do
-    if [ -f "${latest}/${f}" ]; then
-      cp "${latest}/${f}" "${BASE_DIR}/${f}" && chmod 600 "${BASE_DIR}/${f}" || return 1
+snapshot_manifest() {
+  local dir="$1" f
+  (
+    cd "$dir" || exit 1
+    for f in nodes.json secrets.json config.json settings.json; do
+      sha256sum "$f" || exit 1
+    done
+    while IFS= read -r -d '' f; do
+      sha256sum "$f" || exit 1
+    done < <(find certs -type f -print0 | sort -z)
+  )
+}
+
+validate_state_snapshot() {
+  local dir="$1" expected
+  validate_snapshot_content "$dir" || return 1
+  [ -s "$dir/snapshot.sha256" ] && [ ! -L "$dir/snapshot.sha256" ] || return 1
+  expected="$(snapshot_manifest "$dir")" || return 1
+  [ "$expected" = "$(cat "$dir/snapshot.sha256")" ] || return 1
+}
+
+backup_state() {
+  local backup_dir tmpdir f src
+  backup_dir="${BASE_DIR}/backups/$(date +%Y%m%d-%H%M%S)-$(printf '%04d' $((RANDOM % 10000)))-$$"
+  ensure_dir_mode "${BASE_DIR}/backups" 700 || return 1
+  tmpdir="$(mktemp -d "${BASE_DIR}/backups/.staging.XXXXXX")" || return 1
+  mkdir "$tmpdir/certs" || { rm -rf "$tmpdir"; return 1; }
+  local -a sources=("$NODES_FILE" "$SECRETS_FILE" "$CONFIG_FILE" "$SETTING_FILE")
+  local -a names=(nodes.json secrets.json config.json settings.json)
+  local i
+  for i in 0 1 2 3; do
+    src="${sources[$i]}" f="${names[$i]}"
+    if [ ! -f "$src" ] || ! cp "$src" "$tmpdir/$f" || ! chmod 600 "$tmpdir/$f"; then
+      rm -rf "$tmpdir"
+      return 1
     fi
   done
-  # 一并恢复证书/私钥（若该快照含 certs/），使自签/自定义证书节点完整可回滚
-  if [ -d "${latest}/certs" ]; then
-    ensure_dir_mode "${CERT_DIR}" 700
-    local cf
-    for cf in "${latest}/certs/"*.crt "${latest}/certs/"*.key; do
-      [ -f "${cf}" ] || continue
-      if cp "${cf}" "${CERT_DIR}/" 2>/dev/null; then
-        chmod 600 "${CERT_DIR}/$(basename "${cf}")" 2>/dev/null || true
-      fi
-    done
+  if [ -d "$CERT_DIR" ] && ! cp -a "$CERT_DIR/." "$tmpdir/certs/"; then
+    rm -rf "$tmpdir"
+    return 1
   fi
-  print_ok "已从备份恢复：${latest}"
+  if ! validate_snapshot_content "$tmpdir" || ! snapshot_manifest "$tmpdir" >"$tmpdir/snapshot.sha256" || ! validate_state_snapshot "$tmpdir"; then
+    print_err "状态或证书快照不完整/无效，已拒绝备份。"
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  if ! mv "$tmpdir" "$backup_dir"; then
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  local old_backups protected=""
+  [ ! -r "$BASE_DIR/.auto-transaction/snapshot-path" ] || IFS= read -r protected <"$BASE_DIR/.auto-transaction/snapshot-path"
+  old_backups="$(find "$BASE_DIR/backups" -mindepth 1 -maxdepth 1 ! -name '.staging.*' -type d | sort -r | tail -n +11)"
+  while IFS= read -r f; do
+    [ -z "$f" ] || [ "$f" = "$protected" ] || rm -rf "$f"
+  done <<<"$old_backups"
+  printf '%s' "$backup_dir"
+}
+
+restore_snapshot() {
+  local dir="$1" tmpdir f i
+  if ! validate_state_snapshot "$dir"; then
+    print_err "快照校验失败，未改动当前状态：${dir:-<空>}"
+    return 1
+  fi
+  tmpdir="$(mktemp -d "$BASE_DIR/.restore.XXXXXX")" || return 1
+  if ! cp -a "$dir/certs" "$tmpdir/certs"; then rm -rf "$tmpdir"; return 1; fi
+  local -a names=(nodes.json secrets.json config.json settings.json)
+  local -a targets=("$NODES_FILE" "$SECRETS_FILE" "$CONFIG_FILE" "$SETTING_FILE")
+  for i in 0 1 2 3; do
+    f="${names[$i]}"
+    if ! cp "$dir/$f" "$tmpdir/$f" || ! chmod 600 "$tmpdir/$f"; then rm -rf "$tmpdir"; return 1; fi
+  done
+  if [ -e "$CERT_DIR" ] && ! mv "$CERT_DIR" "$tmpdir/previous-certs"; then rm -rf "$tmpdir"; return 1; fi
+  if ! mv "$tmpdir/certs" "$CERT_DIR"; then
+    [ ! -d "$tmpdir/previous-certs" ] || mv "$tmpdir/previous-certs" "$CERT_DIR" || true
+    rm -rf "$tmpdir"
+    return 1
+  fi
+  for i in 0 1 2 3; do
+    if ! mv "$tmpdir/${names[$i]}" "${targets[$i]}"; then rm -rf "$tmpdir"; return 1; fi
+  done
+  rm -rf "$tmpdir"
+  print_ok "已从备份恢复：$dir"
 }
 
 restore_latest_backup() {
   local latest
-  latest="$(find "${BASE_DIR}/backups" -mindepth 1 -maxdepth 1 ! -name '.staging.*' -type d 2>/dev/null | sort | tail -n 1)"
-  if [ -z "${latest}" ]; then
-    print_err "没有可用的状态备份。"
-    return 1
-  fi
-  restore_snapshot "${latest}"
+  while IFS= read -r latest; do
+    [ -n "$latest" ] || continue
+    if validate_state_snapshot "$latest"; then
+      restore_snapshot "$latest"
+      return $?
+    fi
+  done < <(find "$BASE_DIR/backups" -mindepth 1 -maxdepth 1 ! -name '.staging.*' -type d 2>/dev/null | sort -r)
+  print_err "没有校验通过的状态备份。"
+  return 1
 }
 
 rotate_log_file() {

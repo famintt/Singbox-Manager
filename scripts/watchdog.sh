@@ -410,6 +410,12 @@ sanitize_permissions
 if ! try_acquire_lock; then
   exit 0
 fi
+# Recovery owns the lock and must finish before any consumer reads or recreates runtime state.
+if ! recover_pending_transactions; then
+  print_err "事务恢复未完成，本轮 watchdog 已停止；恢复标记保留。"
+  release_lock
+  exit 1
+fi
 ensure_log_rotation
 reconcile_state || true
 ensure_singbox

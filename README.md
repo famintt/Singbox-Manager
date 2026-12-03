@@ -4,6 +4,16 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v2.1.1 审计维护
+
+本版固定使用 **sing-box 1.14.0**，重点修复整版本回滚、重装信号恢复、服务健康失败状态、DNS 解析与持久化、订阅诊断及前端开关隔离。节点显示名继续保留输入的大小写和原始机器名。
+
+- 更新及 `rep` 在停止现有进程前准备完整、校验过的快照。更新先安装支持恢复的加载器及入口，再替换普通模块；新入口和 watchdog 在读取业务状态前恢复未提交事务。`INT`/`TERM` 自动恢复，`KILL` 后由下次入口恢复；尚未替换到恢复加载器的旧入口需重跑本版安装器。恢复失败会保留标记并拒绝继续，勿手动删除恢复目录。无 `flock` 时，不要让仍运行的 2.1.0 旧会话与新版票据锁混用。
+- `start`/`reload` 会传播核心配置检查、管理器启动、进程存活和 TCP readiness 失败。SOCKS5 白名单启用时，缺工具、空或非法来源、IPv6 规则缺失、规则安装失败均拒绝启动。
+- `dns_servers` 和 HY2 `bbr_profile` 采用非空环境变量 → 已保存设置 → 默认值的优先级，成功配置检查后持久化。DNS 支持显式端口、IPv6 与 HTTPS/H3 路径；1.14.0 会改变 query 与 `%2F` 的请求语义，当前明确拒绝这两类输入。
+- 新快照必须含文件清单及 SHA256，并校验证书/私钥配对。旧版无清单快照及引用托管证书目录以外文件的节点会被拒绝恢复/快照，需先迁移并生成新快照。系统包、swap、cron 与服务 enable 状态不属于文件快照；恢复临时 Argo 隧道时公网域名可能重新分配。
+- 共享 Sub-Store 写入默认拒绝，只有显式 `sub_shared_write=best-effort` 才允许，且仍存在跨机器并发丢更新风险。新机器采用独立持久身份；已有显式别名保留，经本地成功记录严格核验的旧缓存可恢复原别名。缓存冲突、后端或凭据不符、opaque URL 等证据不足时保留原 URL 并拒绝自动切换，需显式设置 `sub_machine`。
+
 ## 快速安装
 
 ```bash
@@ -64,8 +74,12 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `sub_token` | sub-worker 的 `TOKEN`；Sub-Store 模式下为可选 Bearer Token | 空 |
 | `sub_api` | Sub-Store API 类型：`official`（`/api/sub/:name`）或 `cloudflare`（Cloudflare-native `/api/sources/:name`） | `official` |
 | `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON` | `SingBox` |
-| `sub_machine` | 订阅机器名/slug，默认取 `name` 或主机名并转小写 | 自动 |
-| `sub_shared` | Sub-Store 共享订阅模式；`1` 时所有机器写同一个订阅 | 关闭 |
+| `sub_machine` | 兼容订阅别名，优先于严格核验的旧缓存；全新机器使用独立持久 ID。旧缓存证据不足时拒绝自动迁移；与节点显示名分离 | 稳定 ID |
+| `sub_machine_id` | 本地持久身份，首次自动生成并保存；不要复制到另一台机器 | 自动生成 |
+| `sub_shared_write` | 共享 Sub-Store 写许可；仅 `best-effort` 明确放行，仍无跨机原子性 | 拒绝共享写 |
+| `sub_allow_http_loopback` | 仅 `1` 允许 HTTP 到字面 `127.0.0.1` / `localhost` / `[::1]` | 关闭 |
+| `sub_debug_raw` / `sub_debug_retention_hours` | `1` 才保存私有原始诊断；保存期 1–168 小时，后续上报/诊断清理过期文件 | 关闭 / 24 |
+| `sub_shared` | Sub-Store 共享订阅模式；`1` 时以共享名为目标，还须显式配置写许可 | 关闭 |
 | `sub_shared_name` | 共享订阅名；留空回退 `sub_machine` | 空 |
 | `sub_collection` | Sub-Store 组合订阅/分组名（可选，仅状态展示与外部编排使用） | 空 |
 | `server_ip` | 分享链接使用的服务器 IP；默认自动探测 | 自动 |
@@ -151,11 +165,12 @@ sub_target='SingBox' \
 bash <(curl -fsSL .../install.sh) rep
 ```
 
-- `sub_domain` 填 Sub-Store 后端根地址，不要带 `/api` 或 `/download`；
+- `sub_domain` 填 HTTPS 后端根地址，不要带 `/api` 或 `/download`；HTTP 默认拒绝，仅本地开发可显式设置 `sub_allow_http_loopback=1` 使用字面 loopback；
 - `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
 - `sub_token` 可选；填写后作为 `Authorization: Bearer` 发送；
-- `sub_shared=1` 时写入共享订阅，订阅名由 `sub_shared_name` 指定；不设置则每台机器写自己的 `sub_machine` 订阅；
-- 写入前会 `GET /api/sub/<name>`，按“他机行保留、同端点本机行替换”合并；写入后再 `GET` 三次校验完整内容，失败不会记录成功状态；
+- `sub_shared=1` 时目标由 `sub_shared_name` 指定；默认拒绝共享写，只有明确设置 `sub_shared_write=best-effort` 才执行。仓库没有后端 CAS/ETag 合同，本地锁及回读不能保证跨机原子性，要求一致性时请采用每机独立订阅并由后端组合；
+- 写前读取远端，只精确替换本目标上一成功本机行，保留同名/同 CDN/同端点等归属不明确的行；写后回读校验，失败不提交本地成功状态，写入超时不自动重放。旧版全局快照不用于删除，升级首次可能保守保留重复行；
+- 默认诊断仅含行数、字节与 SHA256；原始响应、节点链接不会进入默认日志。`sub_debug_raw=1` 的诊断保存在私有 0700 目录/0600 文件，过期清理依赖后续上报或捕获，清理并非定时器；
 - 订阅地址形如 `https://substore.example.com/download/<name>?target=SingBox`；
 - 需要 Sub-Store 后端可被 VPS 访问；Sub-Store 侧的下载/组合订阅配置由你在 Sub-Store 管理端完成。
 
@@ -173,7 +188,7 @@ bash <(curl -fsSL .../install.sh) rep
 
 - `sub_domain` 填 Worker 的自定义域名或 `*.workers.dev` 地址；
 - `sub_token` 只填原始值，不要带引号或 `TOKEN=`；
-- `sub_machine` 可选，默认用 `name` 或主机名生成小写 slug；
+- `sub_machine` 可选，未配置时使用独立持久 `sub_machine_id`，不会把显示名转小写来充当身份；已显式配置的旧别名继续原 slug 路由，同别名冲突需手动迁移，系统不会自动重命名远端订阅；
 - `sub_read_token` 可选：**只读**用的订阅读取密钥，与 `sub_token`（上报写入）分离；两个都配置时上报用写 token、客户端读取用读 token；只配 `sub_token` 时行为与旧版一致，并打印一次"建议拆分"提醒；
 - 静态订阅目录已隔离：对外只服务 `sub/public/`（仅 `index.html` 与 `<token>.txt`），`sub/token`、`sub/links.txt`、`sub/url`、`.report-*` 全部留在 `0700` 私有目录，不再可能被同一个静态服务顺带暴露；
 - 安装完成后会输出：
@@ -230,7 +245,7 @@ tests/smoke.sh               冒烟测试
 - `argo=数字端口`（2-65535）直接作为 Argo 本地端口启用节点，此前数字值被静默忽略导致纯 Argo 部署中止安装
 - 稳健性：`rep`/`ins`/`delall` 前自动快照到 `backups/`（保留 10 份，目录含唯一后缀，且一并备份自签证书/私钥），`sbm restore` 一键回滚；`rep` 在"清空已有节点后"至"提交前"任一环节失败都会自动恢复到安装前状态；watchdog 每轮自动对账清理孤儿记录；Argo 临时域名经公共 DNS（DoH，A/AAAA 任一可解析即通过）发布确认后才写入节点；Argo Token 经环境变量传递，不出现在进程命令行
 - 进程识别：service/watchdog 的存活判断与清理全部做 PID→预期二进制的身份校验（`/proc` 可用时），PID 被复用不会导致漏重启或误杀；临时 Argo 隧道日志每次启动截断，避免旧进程残留域名被误解析
-- 交付韧性：sing-box 固定版本 + SHA256（官方 → 本仓库镜像多源回退）；cloudflared 强校验模型——拿不到官方 SHA256 时默认 **fail-closed 拒绝安装**，绝不静默以"版本自报"代替完整性校验；仅当显式设置 `CLOUDFLARED_ALLOW_RUNTIME_VERIFY=1` 才允许降级（弱网机器的明确选择，不推荐用于生产）
+- 交付韧性：sing-box 与 cloudflared 使用固定版本及 SHA256，先校验下载候选再安装；校验失败保留旧二进制，禁止以运行时版本自报代替完整性校验。现有可用 cloudflared 不会仅因固定后备版本较旧而被降级。
 - 低内存：sing-box/cloudflared 按物理内存与 cgroup 上限自动设置 `GOMEMLIMIT` 软上限（防 OOM）；cloudflared 默认 `http2` 模式压内存尖峰；低于 200MB 内存自动提示资源约束
 - 保活：systemd 环境用 service + timer；OpenRC/无 systemd 用 cron + pidfile，cloudflared 异常退出约 1 分钟内自动拉起
 - WS-TLS CDN 证书方案：CDN 中转统一单端口（`wspt`=回源端口），Cloudflare SSL 用 Full/Full(Strict) 以 HTTPS 回源；`cert=self` 自签即可支持 Full，`cert=custom` 供 Full(Strict) 用 Cloudflare Origin CA 证书；已废弃 `ws_cdn_origin_port` 明文回源。

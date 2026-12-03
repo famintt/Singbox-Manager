@@ -477,14 +477,23 @@
           <input type="text" class="port-input" id="argo_pt" placeholder="默认 8001" inputmode="numeric">
         </div>
         <div class="sep"></div>
-        <h3>Argo 固定隧道 <span class="tip">临时隧道留空即可</span></h3>
+        <div class="row">
+          <label for="argo-tunnel-mode">隧道类型</label>
+          <select id="argo-tunnel-mode">
+            <option value="temporary" selected>临时隧道（不使用固定凭据）</option>
+            <option value="fixed">固定隧道（使用域名和 Token）</option>
+          </select>
+        </div>
+        <div id="argo-fixed-extra" style="display:none">
+        <h3>Argo 固定隧道</h3>
         <div class="row">
           <label>固定隧道域名 <span class="pill">agn</span></label>
-          <input type="text" id="agn" placeholder="如 argo.example.com，留空为临时隧道">
+          <input type="text" id="agn" placeholder="如 argo.example.com">
         </div>
         <div class="row">
           <label>隧道 Token <span class="pill">agk</span></label>
           <input type="text" id="agk" placeholder="ey 开头字符串或 {…} JSON">
+        </div>
         </div>
         </div>
         <div class="sep"></div>
@@ -688,7 +697,7 @@
 (function () {
   'use strict';
   var $id = function (x) { return document.getElementById(x); };
-  var val = function (x) { var e = $id(x); return e ? String(e.value).trim() : ''; };
+  var val = function (x) { var e = $id(x); return e && !e.disabled ? String(e.value).trim() : ''; };
 
   var RELEASE_BASE = 'https://github.com/famintt/Singbox-Manager/releases/latest/download/install.sh';
   var RAW_BASE = 'https://raw.githubusercontent.com/famintt/Singbox-Manager/main/install.sh';
@@ -828,7 +837,9 @@
       numEnv('mtpt', 'mtpt', envs);
     }
     // 直连协议端口
-    ['vlrt', 'snpt', 'wspt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    ['vlrt', 'snpt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    var wsOn = val('ws-mode') === 'cdn' && !!val('wspt');
+    if (wsOn) numEnv('wspt', 'wspt', envs);
     if (val('socks5-mode') === 'on') {
       numEnv('socks5pt', 'socks5pt', envs);
     }
@@ -838,6 +849,10 @@
       envs.push(['argo', "'vlpt'"]);
       strEnv('argo_cdn_host', 'argo_cdn_host', envs);
       strEnv('argo_cdn_port', 'argo_cdn_port', envs);
+      if (val('argo-tunnel-mode') === 'fixed') {
+        strEnv('agn', 'agn', envs);
+        strEnv('agk', 'agk', envs);
+      }
     }
     // 全局
     strEnv('uuid', 'uuid', envs);
@@ -858,8 +873,8 @@
       strEnv('reality_private', 'reality-private', envs);
       strEnv('reality_public', 'reality-public', envs);
     }
-    // WS-TLS：wspt 启用；ws-mode 控制 CDN 中转或直连
-    if (val('wspt') && val('ws-mode') === 'cdn') {
+    // WS-CDN：开关与有效端口必须同时启用，不依赖 UI 是否已同步禁用状态
+    if (wsOn) {
       var wsMode = val('ws-mode') || 'cdn';
       envs.push(['ws_mode', qv(wsMode)]);
       if (wsMode === 'cdn') {
@@ -883,9 +898,6 @@
     strEnv('tu_sni', 'tu_sni', envs);
     strEnv('any_sni', 'any_sni', envs);
     strEnv('hy_sni', 'hy_sni', envs);
-    // Argo 固定隧道
-    strEnv('agn', 'agn', envs);
-    strEnv('agk', 'agk', envs);
     // SOCKS5
     if (val('socks5-mode') === 'on') {
       strEnv('socks5_username', 'socks5-username', envs);
@@ -935,7 +947,15 @@
   /* ---------------- 状态联动 ---------------- */
   function syncArgo() {
     var on = val('argo') === 'vlpt';
-    $id('argo_pt').disabled = !on;
+    ['argo_pt', 'argo_cdn_host', 'argo_cdn_port', 'argo-tunnel-mode'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !on;
+    });
+    var fixed = on && val('argo-tunnel-mode') === 'fixed';
+    ['agn', 'agk'].forEach(function (id) {
+      var el = $id(id); if (el) el.disabled = !fixed;
+    });
+    var fixedBox = $id('argo-fixed-extra');
+    if (fixedBox) fixedBox.style.display = fixed ? '' : 'none';
     var box = $id('argo-extra');
     if (box) box.style.display = on ? '' : 'none';
   }
@@ -1074,7 +1094,7 @@
     btn.textContent = '🎲';
     btn.title = '填入随机端口（10000-65535）';
     btn.addEventListener('click', function () {
-      if (inp.disabled) inp.disabled = false;
+      if (inp.disabled) return;
       inp.value = randPort();
       regen();
     });
@@ -1085,6 +1105,7 @@
   var wspBtn = $id('rand-wspt');
   if (wspBtn) {
     wspBtn.addEventListener('click', function () {
+      if ($id('wspt').disabled) return;
       $id('wspt').value = randPort();
       regen();
     });

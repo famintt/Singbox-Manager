@@ -83,7 +83,7 @@ ensure_tls_material() {
   printf '%s|%s' "$cert_file" "$key_file"
 }
 
-# 判断给定证书是否覆盖目标主机名：subject CN 或 SAN（DNS/IP）精确匹配，
+# 判断证书是否覆盖目标主机名：存在 SAN 时只匹配 SAN；无 SAN 才回退 CN。
 # 支持 DNS 通配证书（DNS:*.example.com 匹配 foo.example.com）。
 # 用于分享链接跳过校验判定：证书主体不覆盖链接 SNI 时（如自定义证书 +
 # 伪装 SNI），客户端对证书的常规校验必然失败，必须追加 insecure/pinSHA256。
@@ -91,12 +91,24 @@ cert_covers_host() {
   local cert_file="$1" host="$2"
   [ -f "${cert_file}" ] || return 1
   [ -n "${host}" ] || return 1
-  local cn san entry base hprefix
+  local cn san san_extension entry base hprefix
   # BUG-09：主机名比较必须大小写无关（证书里常为小写，用户输入可能是大写）。
   local lhost="${host,,}"
-  cn="$(openssl x509 -in "${cert_file}" -noout -subject 2>/dev/null | sed -n 's/.*CN *= *\([^,]\{1,\}\).*/\1/p' || true)"
-  [ -n "${cn}" ] && [ "${cn,,}" = "${lhost}" ] && return 0
-  san="$(openssl x509 -in "${cert_file}" -noout -ext subjectAltName 2>/dev/null | grep -oE '(DNS|IP Address):[^, ]+' || true)"
+  san_extension="$(openssl x509 -in "${cert_file}" -noout -ext subjectAltName 2>/dev/null)" || return 1
+  if ! [[ "$san_extension" == *"X509v3 Subject Alternative Name"* ]]; then
+    # IP identities require an IP SAN; a legacy numeric CN is insufficient.
+    is_ip_address "$host" && return 1
+    cn="$(openssl x509 -in "${cert_file}" -noout -subject -nameopt RFC2253 2>/dev/null | sed -n 's/.*CN=\([^,]\{1,\}\).*/\1/p')" || return 1
+    [ -n "$cn" ] && [ "${cn,,}" = "$lhost" ]
+    return $?
+  fi
+  if is_ip_address "$host"; then
+    # OpenSSL compares IP bytes, including equivalent compressed IPv6 forms.
+    [[ "$san_extension" == *"IP Address:"* ]] || return 1
+    openssl x509 -in "$cert_file" -noout -checkip "$host" >/dev/null 2>&1
+    return $?
+  fi
+  san="$(printf '%s\n' "$san_extension" | grep -oE 'DNS:[^, ]+' || true)"
   while IFS= read -r entry; do
     [ -n "${entry}" ] || continue
     entry="${entry#*:}"

@@ -33,8 +33,8 @@ COLOR_BLUE="\033[1;34m"
 COLOR_RESET="\033[0m"
 COLOR_NUM_HL="\033[1;92m"
 
-LOCK_HELD=false
-LOCK_FD=""
+LOCK_HELD="${LOCK_HELD:-false}"
+LOCK_FD="${LOCK_FD:-}"
 LOCK_DIR_FALLBACK="${LOCK_FILE}.d"
 PUBLIC_IP_CACHE="${PUBLIC_IP_CACHE:-}"
 HAS_PUBLIC_IPV4=""
@@ -61,16 +61,41 @@ sbm_module_path() {
 }
 
 sbm_load_all() {
-  local m f
+  local m f recovery_lib=""
+  if [ -f "${BASE_DIR}/.script-update/ready" ]; then
+    recovery_lib="${BASE_DIR}/.script-update/backup/lib"
+    if [ ! -s "${BASE_DIR}/.script-update/boot.sha256" ] || ! (cd "${BASE_DIR}/.script-update" && sha256sum -c boot.sha256 >/dev/null 2>&1); then
+      print_err "升级恢复引导文件校验失败，未加载旧库；事务目录已保留。"
+      return 1
+    fi
+    [ -d "$recovery_lib" ] && [ -r "${BASE_DIR}/.script-update/recovery-functions.sh" ] || {
+      print_err "升级恢复库或恢复函数缺失，已拒绝加载可能不完整的新库。"
+      return 1
+    }
+  fi
   for m in "${SBM_MODULES[@]}"; do
-    f="$(sbm_module_path "$m")"
-    if [ -z "${f}" ]; then
-      echo "未找到 lib/${m}.sh。" >&2
+    if [ -n "$recovery_lib" ]; then
+      # Preserve the current safe trap/loader implementation while loading a consistent old module set.
+      [ "$m" != env ] || continue
+      f="$recovery_lib/$m.sh"
+    else
+      f="$(sbm_module_path "$m")"
+    fi
+    if [ -z "$f" ] || [ ! -r "$f" ]; then
+      echo "未找到 lib/$m.sh。" >&2
       return 1
     fi
     # shellcheck source=/dev/null
-    . "${f}"
+    . "$f"
   done
+  if [ -n "$recovery_lib" ]; then
+    # shellcheck source=/dev/null
+    . "${BASE_DIR}/.script-update/recovery-functions.sh" || return 1
+    setup_common_traps
+    # The previous entry has no startup recovery hook: complete recovery inside this loader.
+    recover_pending_transactions || return 1
+  fi
+  return 0
 }
 
 require_bash4() {
@@ -120,40 +145,59 @@ require_root() {
 }
 
 setup_common_traps() {
-  trap 'release_lock' EXIT
-  trap 'release_lock; exit 130' INT
-  trap 'release_lock; exit 143' TERM
-  trap 'handle_common_error "${BASH_SOURCE[1]:-${BASH_SOURCE[0]}}" "${BASH_LINENO[0]:-0}" "$?"' ERR
+  _COMMON_TRAP_OWNER="${BASHPID}"
+  _COMMON_FINISHING=false
+  trap 'finish_common_exit "$?"' EXIT
+  trap 'finish_common_exit 130' INT
+  trap 'finish_common_exit 143' TERM
+  trap 'handle_common_error "${BASH_SOURCE[1]:-${BASH_SOURCE[0]:-<shell>}}" "${BASH_LINENO[0]:-0}" "$?"' ERR
+}
+
+abort_transaction() {
+  [ "${_COMMON_TRAP_OWNER:-}" = "${BASHPID}" ] || return 0
+  declare -F lock_owned_by_self >/dev/null && lock_owned_by_self || return 0
+  local rc=0
+  if [ -f "${BASE_DIR}/.script-update/ready" ] || [ -n "${_INSTALL_ROLLBACK_DIR:-}" ]; then
+    if declare -F rollback_script_update >/dev/null; then rollback_script_update || rc=1; else rc=1; fi
+  fi
+  if [ -f "${BASE_DIR}/.auto-transaction/ready" ] || [ -n "${_AUTO_ROLLBACK_DIR:-}" ]; then
+    if declare -F rollback_auto_install >/dev/null; then rollback_auto_install || rc=1; else rc=1; fi
+  fi
+  return "$rc"
+}
+
+finish_common_exit() {
+  local rc="${1:-1}"
+  # Subshells inherit EXIT/ERR traps but never own the parent transaction or lock.
+  if [ "${_COMMON_TRAP_OWNER:-}" != "${BASHPID}" ]; then exit "$rc"; fi
+  [ "${_COMMON_FINISHING:-false}" != true ] || exit "$rc"
+  _COMMON_FINISHING=true
+  trap - EXIT ERR
+  trap '' INT TERM
+  if ! abort_transaction; then
+    print_err "自动恢复失败，事务标记已保留；下次启动将重试。"
+    [ "$rc" -ne 0 ] || rc=1
+  fi
+  if declare -F release_lock >/dev/null; then release_lock || { [ "$rc" -ne 0 ] || rc=1; }; fi
+  exit "$rc"
 }
 
 handle_common_error() {
-  local source_file="$1"
-  local line_no="$2"
-  local exit_code="$3"
+  local source_file="$1" line_no="$2" exit_code="$3"
   print_err "命令执行失败：${source_file}:${line_no}"
-  # 事务回滚（auto_install 的 rep 窗口）：已清空旧节点但尚未提交时，
-  # 失败必须恢复备份，避免停留"旧节点消失、新配置未启动"的不一致状态（F-02）
-  # A07：子 shell（$(...) / 管道 / 后台任务）继承 LOCK_HELD 与 _AUTO_ROLLBACK_DIR，
-  # 但它们不拥有事务：既不能回滚，也不能释放父进程的锁，否则父流程会在无锁下继续写状态。
-  if declare -F lock_owned_by_self >/dev/null 2>&1 && ! lock_owned_by_self; then
-    print_err "子进程失败（不持有锁，已跳过回滚与解锁）。"
-    exit "${exit_code}"
+  finish_common_exit "$exit_code"
+}
+
+recover_pending_transactions() {
+  local took_lock=false rc=0
+  if [ ! -f "${BASE_DIR}/.script-update/ready" ] && [ ! -f "${BASE_DIR}/.auto-transaction/ready" ]; then return 0; fi
+  if ! lock_owned_by_self; then acquire_lock || return 1; took_lock=true; fi
+  if [ -f "${BASE_DIR}/.script-update/ready" ]; then
+    if declare -F recover_script_update_transaction >/dev/null; then recover_script_update_transaction || rc=1; else rc=1; fi
   fi
-  if [ -n "${_AUTO_ROLLBACK_DIR:-}" ] && [ -d "${_AUTO_ROLLBACK_DIR}" ]; then
-    print_err "检测到未提交的 rep 事务，正在自动恢复到安装前状态..."
-    local rollback_dir="${_AUTO_ROLLBACK_DIR}"
-    _AUTO_ROLLBACK_DIR=""
-    restore_snapshot "${rollback_dir}" || restore_latest_backup || true
-    reconcile_state || true
-    render_config || true
-    start_service || true
-    # BUG-07：Argo 隧道在 rep 一开始就被停掉了（stop_argo_node 循环）。
-    # 只恢复配置和主服务不够——隧道属于独立进程，不重启就一直是停止状态，
-    # 回滚后节点"配置在、链路不通"。
-    if declare -F restart_all_argo_nodes >/dev/null 2>&1; then
-      restart_all_argo_nodes || print_warn "回滚后重启 Argo 隧道失败，请手动执行 sbm argo restart。"
-    fi
+  if [ "$rc" -eq 0 ] && [ -f "${BASE_DIR}/.auto-transaction/ready" ]; then
+    recover_auto_install_transaction || rc=1
   fi
-  release_lock
-  exit "${exit_code}"
+  if [ "$took_lock" = true ]; then release_lock || rc=1; fi
+  return "$rc"
 }

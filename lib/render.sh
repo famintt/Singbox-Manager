@@ -22,75 +22,30 @@ save_node_bundle() {
   invalidate_port_caches
 }
 
-# B4/4.2：DNS 块默认开启（空 dns_servers 走一组加密 DNS，降低解析延迟并抗污染）；
-#   dns_servers=off|none 可整体关闭；非法格式不渲染（输出 {}）。逗号分隔多源。
-#   strategy 跟随全局 ip_version（auto→prefer_ipv4，6→ipv4_and_ipv6）。
-#   局部名用 __ 前缀：dns_servers 是环境变量键名，同名局部变量会在
-#   env_var 的间接引用（${!key}）中命中空值（bash 动态作用域）
+# DNS values use the same schema and environment > persisted > default priority.
+# Invalid input fails the render; it must never disable DNS or select defaults.
 render_dns_object() {
-  local __dns_servers="" __ds __strategy ok=0
-  __dns_servers="$(env_var "dns_servers")"
+  local __dns_servers __servers __strategy
+  __dns_servers="$(manager_env_or_setting "dns_servers")" || return 1
   case "${__dns_servers,,}" in
-  off | none | 0 | false | disabled)
-    printf '{}'
-    return 0
-    ;;
+  off | none | 0 | false | disabled) printf '{}'; return 0 ;;
   esac
-  # 4.2：未显式配置时默认提供一组加密 DNS（1.1.1.1 + dns.google 双源）
-  [ -n "${__dns_servers}" ] || __dns_servers="https://1.1.1.1/dns-query,https://dns.google/resolve"
-  for __ds in ${__dns_servers//,/ }; do
-    [ -n "${__ds}" ] || continue
-    case "${__ds}" in
-    https://* | tls://* | udp://* | h3://* | quic://* | tcp://*) ok=1 ;;
-    *)
-      ok=0
-      break
-      ;;
-    esac
-  done
-  if [ "${ok}" = 0 ]; then
-    printf '{}'
-    return 0
+  if ! __servers="$(settings_dns_servers_json "$__dns_servers" 2>/dev/null)"; then
+    print_err "dns_servers URL 无效，已拒绝渲染；现有 DNS 配置保留。"
+    return 1
   fi
   case "$(manager_env_or_setting "ip_version" "4")" in
   6 | v6) __strategy="ipv4_and_ipv6" ;;
   *) __strategy="prefer_ipv4" ;;
   esac
-  # sing-box 1.12.0 起 legacy `address` 字段弃用，1.14.0 移除（schema 直接拒绝）。
-  # 新格式按协议拆成 type/server 两个字段：https://host/dns-query → {type:"https", server:"host"},
-  # tls://host → {type:"tls", server:"host"}, bare/none → {type:"udp", server:"IP-hosts"}。
-  # 1.14.0 要求：域名型 DNS server（server 为域名而非字面 IP）必须显式提供 domain_resolver，
-  # 否则 FATAL: missing domain resolver for domain server address。为避免"域名解析域名"的自举死循环，
-  # 固定附带纯 IP 的 UDP bootstrap 解析器并 tag: "bootstrap"，凡 server 不是字面 IP 一律
-  # domain_resolver: "bootstrap"（先经 bootstrap 解析出 IP 再连真实 server）。
-  # independent_cache 在 1.14.0 弃用（1.16.0 移除），去掉，缓存即共享缓存。
-  jq -n --arg dns_servers "${__dns_servers}" --arg strategy "${__strategy}" '
-    { dns: {
-        servers: (
-          ($dns_servers | split(",")
-            | map(select(. != "")
-              | (if startswith("https://") then
-                  { type: "https", server: (sub("^https://"; "") | split("/")[0]) }
-                 elif startswith("tls://") then
-                  { type: "tls", server: sub("^tls://"; "") }
-                 elif startswith("h3://") then
-                  { type: "h3", server: (sub("^h3://"; "") | split("/")[0]) }
-                 elif startswith("quic://") then
-                  { type: "quic", server: sub("^quic://"; "") }
-                 elif startswith("udp://") then
-                  { type: "udp", server: sub("^udp://"; "") }
-                 elif startswith("tcp://") then
-                  { type: "tcp", server: sub("^tcp://"; "") }
-                 else
-                  { type: "udp", server: . }
-                 end)))
-          | map(if (.server | test("^[0-9a-fA-F:.]+$")) then . else (. + { domain_resolver: "bootstrap" }) end)
-          + [ { type: "udp", tag: "bootstrap", server: "8.8.8.8" } ]
-          ),
-        disable_cache: false,
-        cache_capacity: 4096,
-        strategy: $strategy
-      } }'
+  # Hostname upstreams bootstrap through a literal-IP resolver. The default route
+  # also uses it, so default DNS is not claimed to be encrypted end to end.
+  jq -n --argjson servers "$__servers" --arg strategy "$__strategy" '{dns: {
+    servers: ($servers + [{type: "udp", tag: "bootstrap", server: "8.8.8.8"}]),
+    disable_cache: false,
+    cache_capacity: 4096,
+    strategy: $strategy
+  }}'
 }
 
 # 1.2：可观测面开关。clash_api 仅监听 127.0.0.1（无暴露风险），secret 随机生成持久化。
@@ -303,16 +258,24 @@ _fmt_mbps() {
 }
 
 render_config() {
-  local inbounds_json tmp tags
+  local inbounds_json tmp tags dns_object experimental_object __tfo __tka_iv
+  dns_object="$(render_dns_object)" || return 1
   migrate_custom_certificates || return 1
   if ! tags="$(iter_node_tags)"; then
     print_err "读取节点列表失败。"
     return 1
   fi
+  # Resolve global TCP options once for this render, never across render calls.
+  case "$(manager_env_or_setting "tcp_fast_open" "")" in
+  "" | 1) __tfo=true ;;
+  *) __tfo=false ;;
+  esac
+  __tka_iv="$(manager_env_or_setting "tcp_keep_alive_interval" "")"
+  [[ "${__tka_iv}" =~ ^[0-9]+(ms|[smh])$ ]] || __tka_iv="30s"
   if ! inbounds_json="$(
     while IFS= read -r tag; do
       [ -n "${tag}" ] || continue
-      render_inbound_for_tag "${tag}" || exit 1
+      render_inbound_for_tag "${tag}" "$__tfo" "$__tka_iv" || exit 1
     done <<<"$tags"
   )"; then
     print_err "生成 sing-box 入站配置失败。"
@@ -339,9 +302,10 @@ render_config() {
   "info" | "debug") : ;;
   *) log_level="warn" ;;
   esac
-  local dns_object experimental_object
-  dns_object="$(render_dns_object)"
-  experimental_object="$(render_experimental_object)"
+  if ! experimental_object="$(render_experimental_object)"; then
+    rm -f "${tmp}"
+    return 1
+  fi
   if ! jq -n --arg log_path "${BASE_DIR}/logs/sing-box.log" --arg log_level "${log_level}" --argjson inbounds "${inbounds_json}" --argjson dns_object "${dns_object}" --argjson experimental "${experimental_object}" '{
     log: {
       level: $log_level,
@@ -365,6 +329,10 @@ render_config() {
   if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ] && ! "${SINGBOX_BIN}" check -c "${tmp}" >/dev/null 2>&1; then
     rm -f "${tmp}"
     print_err "sing-box check 失败，已拒绝覆盖现有配置（旧配置保留）。"
+    return 1
+  fi
+  if ! settings_persist_environment dns_servers bbr_profile; then
+    rm -f "${tmp}"
     return 1
   fi
   if ! chmod 600 "${tmp}" || ! mv "${tmp}" "${CONFIG_FILE}"; then
@@ -429,8 +397,8 @@ node_meta_array() {
 render_inbound_for_tag() {
   local tag="$1"
   local protocol name port uuid password cert_file key_file ws_path reality_server tls_server
-  local up_mbps down_mbps bbr_profile private_key short_id snell_version
-  local __tfo
+  local up_mbps down_mbps __bbr_profile private_key short_id snell_version
+  local __tfo="${2:-}" __tka_iv="${3:-}"
 
   # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
   node_meta_array "$tag"
@@ -449,16 +417,18 @@ render_inbound_for_tag() {
   up_mbps="${NODE_META[22]}"
   down_mbps="${NODE_META[23]}"
   username="${NODE_META[24]}"
-  # 全局 TCP Fast Open（默认开启，1.14.0 各 TCP 入站均支持）
-  case "$(env_var "tcp_fast_open")" in
-  "" | 1) __tfo=true ;;
-  *) __tfo=false ;;
-  esac
-
-  # B3：TCP keepalive 显式化（NAT 映射保鲜，长连接/手机网络更稳）
-  local __tka_iv
-  __tka_iv="$(env_var "tcp_keep_alive_interval")"
-  [[ "${__tka_iv}" =~ ^[0-9]+(ms|[smh])$ ]] || __tka_iv="30s"
+  # Optional normalized values belong to one render_config call. Direct callers
+  # still resolve each omitted option from the current environment/settings.
+  if [ "$#" -lt 2 ]; then
+    case "$(manager_env_or_setting "tcp_fast_open" "")" in
+    "" | 1) __tfo=true ;;
+    *) __tfo=false ;;
+    esac
+  fi
+  if [ "$#" -lt 3 ]; then
+    __tka_iv="$(manager_env_or_setting "tcp_keep_alive_interval" "")"
+    [[ "${__tka_iv}" =~ ^[0-9]+(ms|[smh])$ ]] || __tka_iv="30s"
+  fi
 
   case "$protocol" in
   vless-reality)
@@ -641,8 +611,7 @@ render_inbound_for_tag() {
         }'
     ;;
   tuic-v5)
-    # B1：TUIC 0-RTT 默认开启（TLS1.3 会话恢复，移动网络断线重连免全握手）；
-    # 安全敏感场景可 tuic_zero_rtt=0 回退为关闭
+    # The pinned TUIC inbound has no zero_rtt_handshake switch; do not emit it.
     jq -n \
       --arg tag "$tag" \
       --arg name "$name" \
@@ -669,11 +638,8 @@ render_inbound_for_tag() {
     up_mbps="${up_mbps:-200}"
     down_mbps="${down_mbps:-200}"
     # 全局 bbr_profile：aggressive|standard|conservative（sing-box 1.14.0+），空=默认
-    bbr_profile="$(env_var "bbr_profile")"
-    case "${bbr_profile}" in
-    aggressive | standard | conservative) : ;;
-    *) bbr_profile="" ;;
-    esac
+    __bbr_profile="$(manager_env_or_setting "bbr_profile")" || return 1
+    settings_validate_value bbr_profile "$__bbr_profile" || return 1
     # 默认上下行 200 Mbps（未显式设置时）；bbr_profile 留空用 sing-box 默认
     jq -n \
       --arg tag "$tag" \
@@ -683,7 +649,7 @@ render_inbound_for_tag() {
       --arg key_file "$key_file" \
       --argjson up_mbps "${up_mbps:-0}" \
       --argjson down_mbps "${down_mbps:-0}" \
-      --arg bbr_profile "${bbr_profile}" \
+      --arg bbr_profile "${__bbr_profile}" \
       --argjson port "$port" '{
           type: "hysteria2",
           tag: $tag,

@@ -468,6 +468,53 @@ auto_add_socks5() {
   auto_save_node "$tag" "$node_json" "$secret_json"
   print_ok "已写入节点：${name} | 端口: ${port}"
 }
+begin_auto_install_transaction() {
+  local snapshot="$1" dir="${BASE_DIR}/.auto-transaction" tmp
+  lock_owned_by_self && validate_state_snapshot "$snapshot" || return 1
+  [ ! -e "$dir" ] || { print_err "存在未恢复的安装事务，请先恢复。"; return 1; }
+  tmp="$(mktemp -d "${BASE_DIR}/.auto-journal.XXXXXX")" || return 1
+  if ! capture_service_runtime_state "$tmp" || ! printf '%s\n' "$snapshot" >"$tmp/snapshot-path"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! (cd "$tmp" && sha256sum service-active argo-active-tags snapshot-path >runtime.sha256) || ! : >"$tmp/ready" || ! mv "$tmp" "$dir"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  _AUTO_ROLLBACK_DIR="$snapshot"
+}
+
+rollback_auto_install() {
+  local dir="${BASE_DIR}/.auto-transaction" snapshot tag protocol port mode
+  lock_owned_by_self || return 1
+  [ -f "$dir/ready" ] || return 0
+  (cd "$dir" && sha256sum -c runtime.sha256 >/dev/null 2>&1) || return 1
+  IFS= read -r snapshot <"$dir/snapshot-path" || return 1
+  case "$snapshot" in "${BASE_DIR}/backups/"*) ;; *) return 1 ;; esac
+  validate_state_snapshot "$snapshot" || return 1
+  while IFS=$'\t' read -r tag protocol port mode; do
+    [ "$protocol" = vless-argo ] || continue
+    stop_argo_node "$tag" || return 1
+  done < <(node_meta_bulk)
+  stop_service || return 1
+  restore_snapshot "$snapshot" || return 1
+  restore_service_runtime_state "$dir" || return 1
+  rm -rf "$dir" || return 1
+  _AUTO_ROLLBACK_DIR=""
+}
+
+commit_auto_install_transaction() {
+  lock_owned_by_self || return 1
+  rm -rf "${BASE_DIR}/.auto-transaction" || return 1
+  _AUTO_ROLLBACK_DIR=""
+}
+
+recover_auto_install_transaction() {
+  [ -f "${BASE_DIR}/.auto-transaction/ready" ] || return 0
+  print_warn "检测到未提交的安装事务，正在恢复安装前状态。"
+  rollback_auto_install
+}
+
 auto_install() {
   local action="$1"
   local tag port spec line backup_dir
@@ -515,23 +562,19 @@ auto_install() {
   fi
   acquire_lock
 
-  # 破坏性操作前先快照；rep 失败时据此恢复
-  backup_dir="$(backup_state)"
-
-  if [ "${action}" = "rep" ]; then
+  # Persist snapshot and runtime state before stopping processes or changing records.
+  backup_dir="$(backup_state)" || return 1
+  begin_auto_install_transaction "$backup_dir" || return 1
+  if [ "${action}" = rep ]; then
     while IFS= read -r tag; do
-      [ -n "${tag}" ] || continue
-      stop_argo_node "${tag}"
+      [ -n "$tag" ] || continue
+      stop_argo_node "$tag" || return 1
     done < <(iter_node_tags)
-    stop_service || true
-    wipe_records
-    # 标记 rep 事务窗口：此后任何失败（render/check/start/证书迁移）都会触发
-    # handle_common_error 自动恢复该备份，禁止停留"旧节点消失、新配置未启动"状态（F-02）
-    # shellcheck disable=SC2034  # 在 lib/env.sh 的 ERR 陷阱中读取
-    _AUTO_ROLLBACK_DIR="${backup_dir}"
-    print_info "已清空原有节点（备份：${backup_dir}），按环境变量重建。"
+    stop_service || return 1
+    wipe_records || return 1
+    print_info "已清空原有节点（备份：$backup_dir），按环境变量重建。"
   else
-    print_info "已备份现有状态：${backup_dir}"
+    print_info "已备份现有状态：$backup_dir"
   fi
 
   ENV_NAME="$(env_var "name")"
@@ -585,13 +628,7 @@ auto_install() {
 
   # P5/S3：持久化性能与调优参数（go_gc / net_tune / 内存上限），使 rep、重启、
   # watchdog 等后续流程在无 install 环境变量时也能读取同一套全局配置。
-  local _key _val
-  for _key in go_gc net_tune mem_high_mb mem_max_mb server_ip direct_host reality_private reality_public debug_flag socks5_wl_flag socks5_ips sn_version; do
-    _val="$(env_var "$_key")"
-    if [ -n "${_val}" ]; then
-      set_setting "$_key" "$_val"
-    fi
-  done
+  settings_persist_environment || return 1
 
   local -a added_specs=()
   for line in "${specs[@]}"; do
@@ -657,18 +694,12 @@ auto_install() {
   done
 
   if [ "${added}" -eq 0 ]; then
-    _AUTO_ROLLBACK_DIR=""
-    if [ "${action}" = "rep" ]; then
-      restore_snapshot "${backup_dir:-}" || restore_latest_backup || true
-      reconcile_state || true
-      render_config || true
-      start_service || true
-      print_err "没有成功写入任何节点（added=0, failed=${failed}），已恢复安装前的节点状态。"
+    if rollback_auto_install; then
+      print_err "没有成功写入任何节点（added=0, failed=${failed}），已恢复安装前状态。"
     else
-      print_err "没有成功写入任何节点（added=0, failed=${failed}），现有节点未受影响。"
+      print_err "安装失败且恢复未完成，保留事务标记等待下次启动重试。"
     fi
-    release_lock
-    exit 1
+    return 1
   fi
 
   if [ "${action}" = "rep" ]; then
@@ -682,12 +713,11 @@ auto_install() {
   0 | off | no | false) ;;
   *) [ "${#added_specs[@]}" -gt 0 ] && fw_auto_open_specs "${added_specs[@]}" ;;
   esac
-  render_config
-  reload_service
-  # 事务已提交：清除回滚标记，此后失败不再触发整事务回滚
-  _AUTO_ROLLBACK_DIR=""
-  # 隧道启动失败（如临时域名等待超时）不应判定整次安装失败
-  restart_all_argo_nodes || print_warn "部分 Argo 隧道启动失败，稍后可用 sbm list 重查域名。"
+  if ! render_config || ! reload_service || ! restart_all_argo_nodes; then
+    rollback_auto_install || print_err "安装失败且恢复未完成，事务标记已保留。"
+    return 1
+  fi
+  commit_auto_install_transaction || return 1
   cleanup_unused_cloudflared || true
 
   case "$(env_var "sub")" in
@@ -703,13 +733,13 @@ auto_install() {
       set_setting "sub_token" "$(env_var "sub_token")" || true
       [ -n "$(env_var "sub_report_token")" ] && set_setting "sub_report_token" "$(env_var "sub_report_token")" || true
       [ -n "$(env_var "sub_read_token")" ] && set_setting "sub_read_token" "$(env_var "sub_read_token")" || true
-      set_setting "sub_machine" "$(env_var "sub_machine")" || true
+      [ -z "$(env_var "sub_machine")" ] || set_setting "sub_machine" "$(env_var "sub_machine")" || true
       ;;
     substore)
       set_setting "sub_mode" "substore" || true
       set_setting "sub_domain" "$(env_var "sub_domain")" || true
       set_setting "sub_token" "$(env_var "sub_token")" || true
-      set_setting "sub_machine" "$(env_var "sub_machine")" || true
+      [ -z "$(env_var "sub_machine")" ] || set_setting "sub_machine" "$(env_var "sub_machine")" || true
       set_setting "sub_collection" "$(env_var "sub_collection")" || true
       set_setting "sub_api" "$(env_var "sub_api")" || true
       set_setting "sub_target" "$(env_var "sub_target")" || true

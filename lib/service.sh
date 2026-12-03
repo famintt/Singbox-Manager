@@ -356,6 +356,58 @@ service_state() {
   fi
 }
 
+service_is_running() {
+  local pid
+  if systemd_available; then
+    systemctl is-active --quiet "${SERVICE_NAME}"
+  elif openrc_available; then
+    rc-service "${SERVICE_NAME}" status >/dev/null 2>&1
+  else
+    pid="$(read_pid_file "${PID_FILE}" 2>/dev/null || true)"
+    [ -n "$pid" ] && pid_matches_binary_or_alive "$pid" "${SINGBOX_BIN}"
+  fi
+}
+
+argo_node_is_running() {
+  local pid
+  pid="$(read_pid_file "${RUNTIME_DIR}/$1.pid" 2>/dev/null || true)"
+  [ -n "$pid" ] && pid_matches_binary_or_alive "$pid" "${CLOUDFLARED_BIN}"
+}
+
+capture_service_runtime_state() {
+  local dir="$1" tag protocol port _mode
+  mkdir -p "$dir" || return 1
+  if service_is_running; then printf '1\n'; else printf '0\n'; fi >"$dir/service-active" || return 1
+  : >"$dir/argo-active-tags" || return 1
+  while IFS=$'\t' read -r tag protocol port _mode; do
+    [ "$protocol" = vless-argo ] || continue
+    if argo_node_is_running "$tag"; then printf '%s\n' "$tag" >>"$dir/argo-active-tags" || return 1; fi
+  done < <(node_meta_bulk)
+  chmod 600 "$dir/service-active" "$dir/argo-active-tags"
+}
+
+restore_service_runtime_state() {
+  local dir="$1" active tag protocol port _mode rc=0
+  # Restore the saved policy rather than applying the failed invocation's overrides.
+  # shellcheck disable=SC2034
+  local socks5_wl_flag="" socks5_ips=""
+  [ -r "$dir/service-active" ] && [ -f "$dir/argo-active-tags" ] || return 1
+  IFS= read -r active <"$dir/service-active" || return 1
+  case "$active" in 0|1) ;; *) return 1 ;; esac
+  # Restore the exact active set, including tunnels intentionally stopped before the operation.
+  while IFS=$'\t' read -r tag protocol port _mode; do
+    [ "$protocol" = vless-argo ] || continue
+    if ! grep -Fxq -- "$tag" "$dir/argo-active-tags"; then stop_argo_node "$tag" || rc=1; fi
+  done < <(node_meta_bulk)
+  if [ "$active" = 1 ]; then start_service || rc=1; else stop_service || rc=1; fi
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    [[ "$tag" =~ ^[a-zA-Z0-9_-]+$ ]] || { rc=1; continue; }
+    if ! argo_node_is_running "$tag"; then start_argo_node "$tag" || rc=1; fi
+  done <"$dir/argo-active-tags"
+  return "$rc"
+}
+
 # SEC-04：白名单开关的唯一判定入口（安装期放行、启动期应用、watchdog 补白名单共用）。
 socks5_whitelist_enabled() {
   case "$(manager_env_or_setting "socks5_wl_flag" "")" in
@@ -364,71 +416,60 @@ socks5_whitelist_enabled() {
   return 1
 }
 
+# Keep the installed guard while services stop/restart; replace it only after a new chain is complete.
 socks5_whitelist_cleanup() {
-  local chain="SBM_SOCKS5_WL" ipt nums n
-  command_exists iptables || return 0
+  local keep="${1:-}" ipt nums n chain
   for ipt in iptables ip6tables; do
-    command_exists "${ipt}" || continue
-    # 按行号删除 INPUT 中跳转到本链的规则；规则包含 --dport 等参数时
-    # 不能用 "-D INPUT -j chain" 精确匹配，否则旧规则会残留。
-    nums="$("${ipt}" -L INPUT --line-numbers -n 2>/dev/null | awk -v c="${chain}" '$2 == c {print $1}' | sort -rn)"
-    for n in ${nums}; do
-      "${ipt}" -D INPUT "${n}" >/dev/null 2>&1 || true
-    done
-    "${ipt}" -F "${chain}" >/dev/null 2>&1 || true
-    "${ipt}" -X "${chain}" >/dev/null 2>&1 || true
+    command_exists "$ipt" || continue
+    nums="$("$ipt" -L INPUT --line-numbers -n 2>/dev/null | awk -v k="$keep" '$2 ~ /^SBM_SOCKS5_WL/ && $2 != k {print $1}' | sort -rn)" || return 1
+    for n in $nums; do "$ipt" -D INPUT "$n" >/dev/null 2>&1 || return 1; done
+    while IFS= read -r chain; do
+      [ -n "$chain" ] && [ "$chain" != "$keep" ] || continue
+      "$ipt" -F "$chain" >/dev/null 2>&1 || return 1
+      "$ipt" -X "$chain" >/dev/null 2>&1 || return 1
+    done < <("$ipt" -S 2>/dev/null | awk '$1 == "-N" && $2 ~ /^SBM_SOCKS5_WL/ {print $2}')
   done
 }
 
-# 仅用 iptables 做源地址白名单；没有 iptables 的环境只告警，不影响节点本身。
 socks5_whitelist_apply() {
-  local ips ip port tag proto chain="SBM_SOCKS5_WL" ipt
+  local ips ip ipt family port tag protocol _mode transport
+  local chain="SBM_SOCKS5_WL_${BASHPID}_${RANDOM}"
+  local -a tables=(iptables)
   if ! socks5_whitelist_enabled; then
-    socks5_whitelist_cleanup
+    socks5_whitelist_cleanup || print_warn "未启用白名单；清理旧规则失败，请检查防火墙权限。"
     return 0
   fi
-  if ! command_exists iptables; then
-    print_warn "socks5 白名单需要 iptables，当前系统不可用，未应用。"
-    return 0
+  command_exists iptables || { print_err "白名单已启用但缺少 iptables，拒绝启动。"; return 1; }
+  if [ -e /proc/net/if_inet6 ]; then
+    command_exists ip6tables || { print_err "IPv6 已启用但缺少 ip6tables，拒绝启动。"; return 1; }
+    tables+=(ip6tables)
   fi
-  ips="$(manager_env_or_setting "socks5_ips" "")"
-  if [ -z "${ips}" ]; then
-    print_warn "socks5_wl_flag 已开启但 socks5_ips 为空，未应用白名单。"
-    socks5_whitelist_cleanup
-    return 0
-  fi
-  socks5_whitelist_cleanup
-  for ipt in iptables ip6tables; do
-    command_exists "${ipt}" || continue
-    "${ipt}" -N "${chain}" >/dev/null 2>&1 || true
-    "${ipt}" -F "${chain}" >/dev/null 2>&1 || true
-    for ip in ${ips//,/ }; do
-      [ -n "${ip}" ] || continue
-      # SEC-04：逐条校验，非法条目直接拒绝写入（旧实现把任意字符串塞给 iptables，
-      # 失败后静默忽略，白名单可能只剩默认 DROP 而用户以为已放行自己的地址）。
-      if ! is_valid_ip_or_cidr "${ip}"; then
-        print_warn "socks5_ips 中的 ${ip} 不是合法 IP/CIDR，已跳过。"
-        continue
-      fi
-      "${ipt}" -A "${chain}" -s "${ip}" -j ACCEPT >/dev/null 2>&1 || print_warn "${ipt} 添加白名单 ${ip} 失败。"
-    done
-    "${ipt}" -A "${chain}" -j DROP >/dev/null 2>&1 || true
+  ips="$(manager_env_or_setting socks5_ips "")"
+  [ -n "$ips" ] || { print_err "白名单已启用但 socks5_ips 为空，拒绝启动。"; return 1; }
+  for ip in ${ips//,/ }; do
+    is_valid_ip_or_cidr "$ip" || { print_err "白名单包含非法 IP/CIDR：$ip"; return 1; }
   done
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    proto="$(node_value "${tag}" "protocol")"
-    [ "${proto}" = "socks5" ] || continue
-    port="$(node_value "${tag}" "port")"
-    [[ "${port}" =~ ^[0-9]+$ ]] || continue
-    for ipt in iptables ip6tables; do
-      command_exists "${ipt}" || continue
-      # A02：白名单跳转必须插到 INPUT 最前面，先于 sbm_fw 的无条件 ACCEPT；
-      # 同时清掉该端口历史上可能残留的无条件 ACCEPT，避免绕过白名单。
-      "${ipt}" -D INPUT -p tcp --dport "${port}" -m comment --comment "sbm_fw" -j ACCEPT >/dev/null 2>&1 || true
-      "${ipt}" -I INPUT 1 -p tcp --dport "${port}" -m comment --comment "sbm_socks5_wl" -j "${chain}" >/dev/null 2>&1 ||
-        print_warn "${ipt} 未能为 SOCKS5 ${port} 安装白名单跳转。"
+  for ipt in "${tables[@]}"; do
+    "$ipt" -N "$chain" >/dev/null 2>&1 || return 1
+    # Local health checks must remain possible without exposing a remote source.
+    "$ipt" -A "$chain" -i lo -j ACCEPT >/dev/null 2>&1 || return 1
+    for ip in ${ips//,/ }; do
+      case "$ip" in *:*) family=6 ;; *) family=4 ;; esac
+      case "$ipt:$family" in iptables:6|ip6tables:4) continue ;; esac
+      "$ipt" -A "$chain" -s "$ip" -j ACCEPT >/dev/null 2>&1 || return 1
     done
-  done < <(iter_node_tags)
+    "$ipt" -A "$chain" -j DROP >/dev/null 2>&1 || return 1
+  done
+  while IFS=$'\t' read -r tag protocol port _mode; do
+    [ "$protocol" = socks5 ] || continue
+    [[ "$port" =~ ^[0-9]+$ ]] && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || return 1
+    for ipt in "${tables[@]}"; do
+      for transport in tcp udp; do
+        "$ipt" -I INPUT 1 -p "$transport" --dport "$port" -m comment --comment sbm_socks5_wl -j "$chain" >/dev/null 2>&1 || return 1
+      done
+    done
+  done < <(node_meta_bulk)
+  socks5_whitelist_cleanup "$chain"
 }
 
 stop_service() {
@@ -437,15 +478,19 @@ stop_service() {
     tail -n 50 "${log_file}" >"${reason_file}" 2>/dev/null || true
     chmod 600 "${reason_file}" 2>/dev/null || true
   fi
-  socks5_whitelist_cleanup || true
   if systemd_available; then
-    systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || true
+    systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || return 1
   elif openrc_available; then
     rc-service "${SERVICE_NAME}" stop >/dev/null 2>&1 || true
     kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}"
   else
-    kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}"
+    kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}" || return 1
   fi
+  if service_is_running; then
+    print_err "服务仍在运行，停止失败。"
+    return 1
+  fi
+  return 0
 }
 
 ensure_low_memory_guard() {
@@ -487,17 +532,8 @@ reload_service() {
     print_err "配置校验失败，已拒绝重载（保留现有运行配置）。"
     return 1
   fi
-  if [ -n "$(running_singbox_pid 2>/dev/null || true)" ]; then
-    print_info "配置校验通过，重启 sing-box 以应用新配置（不支持 SIGHUP 热重载，走 stop+start）。"
-  else
-    print_info "服务未运行，直接启动。"
-  fi
-  stop_service
+  stop_service || return 1
   start_service
-  if [ "${SBM_TEST_MODE:-0}" != "1" ]; then
-    verify_data_plane_ready || true
-  fi
-  return 0
 }
 
 # P3：等待一组 TCP 端口可探活（就绪自检核心，SBM_READINESS_RETRIES 次重试，
@@ -554,40 +590,49 @@ verify_data_plane_ready() {
 }
 
 start_service() {
-  [ -x "${SINGBOX_BIN}" ] || fatal "尚未安装 sing-box。"
+  [ -x "${SINGBOX_BIN}" ] || { print_err "尚未安装 sing-box。"; return 1; }
   rotate_log_file "${BASE_DIR}/logs/sing-box.log" || true
-  "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null
+  "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null || return 1
   warn_if_bindv6only
-
-  local mem_limit
-  mem_limit="$(go_mem_limit_value)"
-
+  # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
+  stop_service || return 1
+  socks5_whitelist_apply || { print_err "SOCKS5 白名单应用失败，服务保持停止。"; return 1; }
+  local mem_limit attempt
+  mem_limit="$(go_mem_limit_value)" || return 1
   if systemd_available; then
-    systemctl daemon-reload
-    systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 || systemctl start "${SERVICE_NAME}" >/dev/null 2>&1
+    systemctl daemon-reload || return 1
+    if ! systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 && ! systemctl start "${SERVICE_NAME}" >/dev/null 2>&1; then
+      print_err "systemd 启动 sing-box 失败。"
+      stop_service || true
+      return 1
+    fi
     systemctl enable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true
   elif openrc_available; then
-    stop_service
-    rc-service "${SERVICE_NAME}" restart >/dev/null 2>&1 || rc-service "${SERVICE_NAME}" start >/dev/null 2>&1
+    if ! rc-service "${SERVICE_NAME}" restart >/dev/null 2>&1 && ! rc-service "${SERVICE_NAME}" start >/dev/null 2>&1; then
+      print_err "OpenRC 启动 sing-box 失败。"
+      stop_service || true
+      return 1
+    fi
   else
-    stop_service
-    local env_prefix=()
-    if [ -n "${mem_limit}" ]; then
-      env_prefix+=(GOMEMLIMIT="${mem_limit}")
-    fi
-    # P5：可选 GOGC=off（彻底关闭逃逸堆目标，适合希望避免频繁 GC 的场景）
-    if go_gc_requested; then
-      env_prefix+=(GOGC="off")
-    fi
-    if [ "${#env_prefix[@]}" -gt 0 ]; then
-      nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
-    else
-      nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
-    fi
-    write_pid_file "${PID_FILE}" "$!"
+    local -a env_prefix=()
+    [ -z "$mem_limit" ] || env_prefix+=(GOMEMLIMIT="$mem_limit")
+    if go_gc_requested; then env_prefix+=(GOGC=off); fi
+    nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
+    write_pid_file "${PID_FILE}" "$!" || return 1
   fi
-
-  socks5_whitelist_apply || true
+  for attempt in 1 2 3; do
+    if service_is_running; then break; fi
+    sleep 1
+  done
+  if ! service_is_running; then
+    print_err "sing-box 启动后未保持运行。"
+    stop_service || true
+    return 1
+  fi
+  if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! verify_data_plane_ready; then
+    stop_service || true
+    return 1
+  fi
   print_ok "服务状态：$(service_state)"
 }
 
