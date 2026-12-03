@@ -8,6 +8,24 @@ substore_base() {
 substore_token() { manager_env_or_setting sub_token ''; }
 substore_api() { manager_env_or_setting sub_api official; }
 substore_target() { manager_env_or_setting sub_target SingBox; }
+# 官方 Sub-Store 的生产器名称区分大小写（SingBox 不是合法 target，只能是
+# sing-box/singbox）；这里把界面里的写法统一折算成官方值。
+# 返回空串表示 auto：不写 target 参数，由后端按客户端 UA 自动选择。
+substore_official_target() {
+  local target="${sub_target:-}"
+  if [ -z "$target" ] && [ -r "${SETTING_FILE:-}" ]; then
+    target="$(jq -r '.sub_target // empty' "${SETTING_FILE}" 2>/dev/null | tr -d '\r')" || target=""
+  fi
+  [ -n "$target" ] || target='SingBox'
+  case "$target" in
+  auto | AUTO | Auto | ua | UA) printf '%s' '' ;;
+  SingBox | singbox | sing-box) printf 'sing-box' ;;
+  ClashMeta | clashmeta | Clash | clash | mihomo | Mihomo) printf 'mihomo' ;;
+  V2Ray | v2ray | v2) printf 'v2ray' ;;
+  JSON | json) printf 'json' ;;
+  *) printf '%s' "$target" ;;
+  esac
+}
 substore_collection() { manager_env_or_setting sub_collection ''; }
 substore_links_file() { printf '%s/links.txt' "$(sub_dir)"; }
 # 独立上报锁：与 manager 主锁（.lock）分开，避免 watchdog/手动上报并发时
@@ -537,7 +555,12 @@ sub_report_substore_upload() (
   fi
   hash="$(sub_content_hash "$work/local")" || return 1
   [ -n "$hash" ] || return 1
-  url="$base/download/$(url_encode "$name")?target=$(url_encode "$(substore_target)")"
+  official_target="$(substore_official_target)"
+  if [ -n "$official_target" ]; then
+    url="$base/download/$(url_encode "$name")?target=$(url_encode "$official_target")"
+  else
+    url="$base/download/$(url_encode "$name")"
+  fi
   cp -- "$work/local" "$previous" || return 1
   chmod 600 "$previous" || return 1
   printf '%s\n' "$url" >"$(sub_url_file)" || return 1

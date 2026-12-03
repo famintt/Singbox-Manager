@@ -119,3 +119,12 @@ US-PHX-StormHost 与 MY-Oracle-Kulai 因首错停止未被执行，锁释放后�
 因此本次交付不宣称 29/29 成功验收，实际为 18/18 可达主机通过、11 台因网络不可达未验证。
 
 未发布 GitHub Release，未提交或推送任何提交；仓库工作树保留完整改动供复核。
+
+## v2.1.2 合并发布说明
+
+发布到 GitHub 时发现远端 main 已先发布了一个内容不同的 v2.1.1（提交 5f98885「map Sub-Store targets to official producer names」，16:54，改 VERSION/sb.sh/install.sh/lib/sub-report.sh/tests/smoke.sh/README/index.html）。为不产生两个内容不同的同版本号发布物，本次把该改动与本地审计升级合并后发布为 **v2.1.2**。
+
+- 合并内容：采用上游的 `substore_official_target`（官方生产器名区分大小写，`SingBox`→`sing-box`、`ClashMeta`→`mihomo`，`auto` 省略 `?target=`），并保留本地重写的诊断、锁、迁移与私有暂存逻辑。
+- 新发布包 SHA-256：`27572dd38695d9f8548fcc79c0666b64d24eee20353bae359baf21d8caa90b77`（`singbox-manager-v2.1.2.tar.gz`，tar 1.35 / gzip 1.13，WSL 原生目录构建，两次构建同哈希）；引导安装器 SHA-256 随 pin 更新。
+- 合并后回归：smoke 413 通过 / 0 失败，subscription 32 通过 / 0 失败（新增目标归一与 `auto` 省略 target 用例），config 18 组、runtime 46、delete 45 全部通过；发布门禁 `scripts/check-version.sh` 通过。
+- 线上影响：已升级到 2.1.1 的 18 台机器仍运行上一版本，Sub-Store 目标名未归一（`?target=SingBox` 对官方后端可能不被接受）；如需该修复需再升级到 2.1.2。

@@ -360,7 +360,7 @@ prepare_legacy_official() {
 }
 assert_official_legacy_route() {
   assert_success_state; eq route "$(get_setting sub_machine)" 'official legacy alias not persisted'
-  eq 'https://backend.invalid/download/route?target=SingBox' "$(cat "$(sub_url_file)")" 'official legacy URL changed'
+  eq 'https://backend.invalid/download/route?target=sing-box' "$(cat "$(sub_url_file)")" 'official legacy URL must normalise target to sing-box'
   eq 1 "$(grep -c '^PATCH https://backend.invalid/api/sub/route$' "$MOCK_CALLS")" 'official write changed route'
   if grep -q '/api/sub/sbm-' "$MOCK_CALLS"; then fail 'official silently opened ID route'; fi
 }
@@ -430,7 +430,14 @@ case_migration_snapshot_proof() {
   done
 }
 
-CASES=(worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
+case_official_target_mapping() {
+  eq 'sing-box' "$(unset -v sub_target; substore_official_target)" 'default target maps to sing-box'
+  eq 'mihomo' "$(sub_target=ClashMeta; substore_official_target)" 'ClashMeta maps to mihomo'
+  eq '' "$(sub_target=auto; substore_official_target)" 'auto omits target'
+  eq 'v2ray' "$(sub_target=v2ray; substore_official_target)" 'lowercase v2ray kept'
+  eq 'Weird' "$(sub_target=Weird; substore_official_target)" 'unknown target passes through'
+}
+CASES=(official_target_mapping worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
 passed=0; failed=0
 for name in "${CASES[@]}"; do
   set +e

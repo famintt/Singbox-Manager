@@ -4,7 +4,7 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
-## v2.1.1 审计维护
+## v2.1.2 审计维护
 
 本版固定使用 **sing-box 1.14.0**，重点修复整版本回滚、重装信号恢复、服务健康失败状态、DNS 解析与持久化、订阅诊断及前端开关隔离。节点显示名继续保留输入的大小写和原始机器名。
 
@@ -73,7 +73,7 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `sub_domain` | sub-worker 域名，或 Sub-Store 后端根地址（如 `https://substore.example.com`） | 空 |
 | `sub_token` | sub-worker 的 `TOKEN`；Sub-Store 模式下为可选 Bearer Token | 空 |
 | `sub_api` | Sub-Store API 类型：`official`（`/api/sub/:name`）或 `cloudflare`（Cloudflare-native `/api/sources/:name`） | `official` |
-| `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON` | `SingBox` |
+| `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON`，或 `auto`（下载链接不带 target，由后端按客户端 UA 自动选择）；官方生产器名区分大小写，`SingBox` 归一成 `sing-box`、`ClashMeta` → `mihomo` | `SingBox` |
 | `sub_machine` | 兼容订阅别名，优先于严格核验的旧缓存；全新机器使用独立持久 ID。旧缓存证据不足时拒绝自动迁移；与节点显示名分离 | 稳定 ID |
 | `sub_machine_id` | 本地持久身份，首次自动生成并保存；不要复制到另一台机器 | 自动生成 |
 | `sub_shared_write` | 共享 Sub-Store 写许可；仅 `best-effort` 明确放行，仍无跨机原子性 | 拒绝共享写 |
@@ -166,7 +166,8 @@ bash <(curl -fsSL .../install.sh) rep
 ```
 
 - `sub_domain` 填 HTTPS 后端根地址，不要带 `/api` 或 `/download`；HTTP 默认拒绝，仅本地开发可显式设置 `sub_allow_http_loopback=1` 使用字面 loopback；
-- `sub_api=official` 使用官方 `/api/sub/:name`；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_api=official` 使用官方 `/api/sub/:name`（官方生产器名区分大小写，`SingBox` 归一成 `sing-box`，`ClashMeta` → `mihomo`）；`sub_api=cloudflare` 使用 Cloudflare-native `/api/sources/:name`，下载链接由 `/api/link/source/:name` 生成；
+- `sub_target=auto` 时下载链接省略 `?target=`，官方后端按客户端 UA 返回 v2ray/Clash/sing-box 对应格式；
 - `sub_token` 可选；填写后作为 `Authorization: Bearer` 发送；
 - `sub_shared=1` 时目标由 `sub_shared_name` 指定；默认拒绝共享写，只有明确设置 `sub_shared_write=best-effort` 才执行。仓库没有后端 CAS/ETag 合同，本地锁及回读不能保证跨机原子性，要求一致性时请采用每机独立订阅并由后端组合；
 - 写前读取远端，只精确替换本目标上一成功本机行，保留同名/同 CDN/同端点等归属不明确的行；写后回读校验，失败不提交本地成功状态，写入超时不自动重放。旧版全局快照不用于删除，升级首次可能保守保留重复行；

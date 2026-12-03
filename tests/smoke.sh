@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.1" "v2.1.1" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.2" "v2.1.2" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 默认 Snell v6" 'grep -q '\''value="6" selected>v6'\'' "${ROOT_DIR}/interface/index.html"'
@@ -490,6 +490,10 @@ assert_eq "sub_mode substore" "substore" "$(sub_mode=substore; sub_mode)"
 assert_eq "substore_base 补 https 去尾斜杠" "https://sub.example.com" "$(sub_domain=sub.example.com/; substore_base)"
 assert_eq "substore_target 默认 SingBox" "SingBox" "$(unset -v sub_target; substore_target)"
 assert_eq "substore_target 可覆盖" "ClashMeta" "$(sub_target=ClashMeta; substore_target)"
+assert_eq "official target 默认 sing-box" "sing-box" "$(unset -v sub_target; substore_official_target)"
+assert_eq "official target SingBox 归一" "sing-box" "$(sub_target=SingBox; substore_official_target)"
+assert_eq "official target ClashMeta 归一" "mihomo" "$(sub_target=ClashMeta; substore_official_target)"
+assert_eq "official target auto 为空" "" "$(sub_target=auto; substore_official_target)"
 assert_eq "substore_shared_name 回退机器名" "my-node" "$(unset -v sub_shared_name; sub_machine=my-node; substore_shared_name)"
 assert_eq "substore_shared_name 显式优先" "shared" "$(sub_shared_name=shared; sub_machine=my-node; substore_shared_name)"
 
