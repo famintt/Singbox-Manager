@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.1.3"
-PACKAGE_NAME="singbox-manager-v2.1.3.tar.gz"
+PROJECT_VERSION="v2.1.4"
+PACKAGE_NAME="singbox-manager-v2.1.4.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="249fd1ed397b0a69c5cd20fecd99f9230324a0b8be064388f60efea6da63d868"
+PACKAGE_SHA256="7b7e8f4b4bf9f19b8a8c1a6f87c0e8a520a1bd08fe0895154c596a01d1aa46b1"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
@@ -414,11 +414,23 @@ resolve_action() {
 }
 
 main() {
-  local bundle action mtp_install_done
+  local bundle action mtp_install_done lock_wait
   command_exists flock || { print_err "安装事务需要 flock，请先安装 util-linux。"; return 1; }
   install -d -m 700 "$BASE_DIR" || return 1
   exec {INSTALL_LOCK_FD}>"$BASE_DIR/.lock"
-  flock -w 30 "$INSTALL_LOCK_FD" || { print_err "无法获取安装事务锁。"; return 1; }
+  # BusyBox 的 flock 不支持 -w（Alpine 等精简系统默认就是它），退回非阻塞重试。
+  if ! flock -w 30 "$INSTALL_LOCK_FD" 2>/dev/null; then
+    lock_wait=0
+    while ! flock -n "$INSTALL_LOCK_FD" 2>/dev/null; do
+      lock_wait=$((lock_wait + 1))
+      if [ "$lock_wait" -ge 30 ]; then
+        flock -u "$INSTALL_LOCK_FD" 2>/dev/null || true
+        print_err "无法获取安装事务锁（锁被占用或 flock 不支持等待）。"
+        return 1
+      fi
+      sleep 1
+    done
+  fi
   recover_script_update_transaction || return 1
   bundle="$(mktemp)"
   CLEANUP_PATHS+=("$bundle")
