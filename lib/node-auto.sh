@@ -263,85 +263,39 @@ auto_add_anytls() {
   auto_save_node "$tag" "$node_json" "$secret_json"
   print_ok "已写入节点：${name} | 端口: ${port}"
 }
-auto_add_vless_xudp() {
+auto_add_snell() {
   local port="$1"
-  local tag name uuid security reality_server tls_server key_output private_key public_key short_id
-  local cert_bundle cert_mode cert_file key_file node_json secret_json
-  tag="$(generate_tag "vless-xudp")"
-  security="reality"
-  if [ "${security}" = "reality" ]; then
-    name="$(node_display_name "XUDP")"
-    uuid="${ENV_UUID:-$(generate_uuid)}"
-    reality_server="${ENV_VX_SNI:-${DEFAULT_REALITY_SERVER}}"
-    private_key="$(manager_env_or_setting "reality_private" "")"
-    public_key="$(manager_env_or_setting "reality_public" "")"
-    if [ -z "${private_key}" ] || [ -z "${public_key}" ]; then
-      if [ -n "${private_key}" ] || [ -n "${public_key}" ]; then
-        print_warn "reality_private/reality_public 必须成对提供，缺少一项，将重新生成 Reality 密钥对。"
-      fi
-      if ! key_output="$("${SINGBOX_BIN}" generate reality-keypair)"; then
-        print_err "生成 Reality 密钥对失败，跳过 vxpt Reality 节点。"
-        return 1
-      fi
-      private_key="$(printf '%s\n' "$key_output" | sed -n 's/^PrivateKey:[[:space:]]*//p' | head -n 1)"
-      public_key="$(printf '%s\n' "$key_output" | sed -n 's/^PublicKey:[[:space:]]*//p' | head -n 1)"
-    fi
-    if [ -z "$private_key" ] || [ -z "$public_key" ]; then
-      print_err "无法解析 Reality 密钥对，跳过 vxpt Reality 节点。"
-      return 1
-    fi
-    if ! short_id="$(resolve_short_ids "$(env_var "short_ids")")"; then
-      short_id="$(generate_hex 4)"
-    fi
-
-    node_json="$(jq -n \
-      --arg protocol "vless-xudp" \
-      --arg name "$name" \
-      --argjson port "$port" \
-      --arg reality_server "$reality_server" \
-      --arg public_key "$public_key" \
-      --arg short_id "$short_id" '{
-        protocol: $protocol,
-        name: $name,
-        port: $port,
-        reality_server: $reality_server,
-        public_key: $public_key,
-        short_id: $short_id
-      }')"
-    secret_json="$(jq -n \
-      --arg uuid "$uuid" \
-      --arg private_key "$private_key" '{ uuid: $uuid, private_key: $private_key }')"
-  else
-    name="$(node_display_name "XUDP")"
-    uuid="${ENV_UUID:-$(generate_uuid)}"
-    tls_server="${ENV_VX_SNI:-${DEFAULT_TLS_SERVER}}"
-    cert_bundle="$(auto_cert_bundle "$tag" "$tls_server")"
-    cert_mode="${cert_bundle%%|*}"
-    cert_file="${cert_bundle#*|}"
-    cert_file="${cert_file%%|*}"
-    key_file="${cert_bundle##*|}"
-
-    node_json="$(jq -n \
-      --arg protocol "vless-xudp" \
-      --arg name "$name" \
-      --argjson port "$port" \
-      --arg tls_server "$tls_server" \
-      --arg certificate_mode "$cert_mode" \
-      --arg certificate_path "$cert_file" \
-      --arg key_path "$key_file" '{
-        protocol: $protocol,
-        name: $name,
-        port: $port,
-        tls_server: $tls_server,
-        certificate_mode: $certificate_mode,
-        certificate_path: $certificate_path,
-        key_path: $key_path
-      }')"
-    secret_json="$(jq -n --arg uuid "$uuid" '{ uuid: $uuid }')"
+  local tag name password version node_json secret_json
+  tag="$(generate_tag "snell")"
+  name="$(node_display_name "Snell")"
+  password="${ENV_PASSWD:-$(generate_hex 16)}"
+  version="${ENV_SN_VERSION:-6}"
+  case "${version}" in
+  5 | 6) ;;
+  *)
+    print_err "sn_version 只能是 5 或 6，跳过 Snell 节点。"
+    return 1
+    ;;
+  esac
+  if [ "${version}" = "6" ] && [ "${#password}" -lt 12 ]; then
+    print_err "Snell v6 的 PSK 至少需要 12 个字符，跳过 Snell 节点。"
+    return 1
   fi
 
+  node_json="$(jq -n \
+    --arg protocol "snell" \
+    --arg name "$name" \
+    --argjson port "$port" \
+    --argjson version "$version" '{
+      protocol: $protocol,
+      name: $name,
+      port: $port,
+      snell_version: $version
+    }')"
+  secret_json="$(jq -n --arg password "$password" '{ password: $password }')"
+
   auto_save_node "$tag" "$node_json" "$secret_json"
-  print_ok "已写入节点：${name} | 端口: ${port} | 安全: ${security}"
+  print_ok "已写入节点：${name} | 端口: ${port} | Snell v${version}"
 }
 
 auto_add_vless_argo() {
@@ -600,7 +554,7 @@ auto_install() {
   fi
   ENV_TU_SNI="$(tls_sni_auto "tu_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_ANY_SNI="$(tls_sni_auto "any_sni" "${DEFAULT_TLS_SERVER}")"
-  ENV_VX_SNI="$(tls_sni_auto "vx_sni" "${DEFAULT_REALITY_SERVER}")"
+  ENV_SN_VERSION="$(env_var "sn_version")"
   ENV_HY_SNI="$(tls_sni_auto "hy_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_HOST="$(env_domain_or_default "ws_host" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_PATH="$(env_var "ws_path")"
@@ -632,7 +586,7 @@ auto_install() {
   # P5/S3：持久化性能与调优参数（go_gc / net_tune / 内存上限），使 rep、重启、
   # watchdog 等后续流程在无 install 环境变量时也能读取同一套全局配置。
   local _key _val
-  for _key in go_gc net_tune mem_high_mb mem_max_mb server_ip direct_host reality_private reality_public debug_flag socks5_wl_flag socks5_ips; do
+  for _key in go_gc net_tune mem_high_mb mem_max_mb server_ip direct_host reality_private reality_public debug_flag socks5_wl_flag socks5_ips sn_version; do
     _val="$(env_var "$_key")"
     if [ -n "${_val}" ]; then
       set_setting "$_key" "$_val"
@@ -664,9 +618,9 @@ auto_install() {
         failed=$((failed + 1))
       fi
       ;;
-    vless-xudp)
-      if auto_try_port "$port" "VLESS-XUDP"; then
-        auto_add_vless_xudp "$port" && added=$((added + 1)) && added_specs+=("$line") || failed=$((failed + 1))
+    snell)
+      if auto_try_port "$port" "Snell"; then
+        auto_add_snell "$port" && added=$((added + 1)) && added_specs+=("$line") || failed=$((failed + 1))
       else
         failed=$((failed + 1))
       fi

@@ -7,7 +7,7 @@ build_share_link() {
   local tag="$1"
   local public_ip="${2:-}"
   local protocol name port host uuid password username fp
-  local reality_server public_key short_id ws_path preferred_domain endpoint_domain host_domain tls_server cert_mode ws_mode cdn_port cdn_sni ext certificate_path fp insecure_flag
+  local reality_server public_key short_id ws_path preferred_domain endpoint_domain host_domain tls_server cert_mode ws_mode cdn_port cdn_sni ext certificate_path fp insecure_flag snell_version snell_name
   # P3：命令替换里 read 出来的局部变量必须显式声明，否则会泄漏成全局变量，
   # 在批量生成多条链接时互相覆盖（曾导致 CDN 链接串用上一条的 sni/path）。
   local cdn_sni_enc cdn_sni_enc2 ws_path_enc sni_enc host_enc password_enc name_enc
@@ -113,8 +113,16 @@ EOF
     # 指纹参数必须作为 query 输出在 # 之前；fragment 只输出一次，名称仅编码一遍
     printf '#%s' "$(url_encode "$name")"
     ;;
+  snell)
+    snell_version="$(node_value "$tag" "snell_version")"
+    snell_version="${snell_version:-6}"
+    snell_name="${name//,/，}"
+    # Snell 没有官方 URI 标准；输出 Loon/Surge 通用代理行，Sub-Store 可直接解析。
+    printf '%s = snell, %s, %s, psk=%s, version=%s, reuse=true, tfo=true\n' \
+      "$snell_name" "$host" "$port" "$password" "$snell_version"
+    ;;
   vless-xudp)
-    # VLESS + XUDP：新节点固定 Reality；TLS 分支仅用于兼容旧节点。packetEncoding 是 Xray 分享链接
+    # 旧版 VLESS+XUDP 兼容链接；新建节点使用 Snell。packetEncoding 是 Xray 分享链接
     # 的 query 名（Mihomo 解析为 xudp；sing-box 手工配置对应 packet_encoding）。
     if [ -n "$reality_server" ]; then
       {

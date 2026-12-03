@@ -198,7 +198,7 @@ probe_tcp_port() {
 tcp_probeable_protocol() {
   local protocol="$1"
   case "${protocol}" in
-  vless-reality | vless-xudp | vless-ws-tls | anytls | vless-argo | socks5) return 0 ;;
+  vless-reality | snell | vless-xudp | vless-ws-tls | anytls | vless-argo | socks5) return 0 ;;
   esac
   return 1
 }
@@ -512,7 +512,7 @@ fw_apply_port() {
 # 节点协议 → 防火墙协议映射；Argo 仅本地回源无需放行
 fw_proto_for_node() {
   case "$1" in
-  vless-reality | vless-xudp | vless-ws-tls | anytls | socks5) printf 'tcp' ;;
+  vless-reality | snell | vless-xudp | vless-ws-tls | anytls | socks5) printf 'tcp' ;;
   tuic-v5 | hy2) printf 'udp' ;;
   *) printf '' ;;
   esac

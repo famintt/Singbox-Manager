@@ -210,11 +210,13 @@
         <h3>直连协议（可自由组合）</h3>
         <div class="pgrid">
           <div class="pitem"><label>VLESS+Vision+Reality <span class="pill">vlrt</span></label><input type="text" class="port-input" id="vlrt" placeholder="如 2083，或点 🎲 随机" inputmode="numeric"></div>
-          <div class="pitem"><label>VLESS+XUDP+Reality <span class="pill">vxpt</span></label><input type="text" class="port-input" id="vxpt" placeholder="如 5444，或点 🎲 随机" inputmode="numeric"></div>
+          <div class="pitem"><label>Snell <span class="pill">snpt</span></label><input type="text" class="port-input" id="snpt" placeholder="如 24443，或点 🎲 随机" inputmode="numeric"></div>
+          <div class="pitem"><label>Snell 版本 <span class="pill">sn_version</span></label><select id="sn_version" aria-describedby="snell-client-note"><option value="6" selected>v6（默认；Mihomo ≥ 1.19.34）</option><option value="5">v5（兼容旧客户端）</option></select></div>
           <div class="pitem"><label>AnyTLS <span class="pill">anypt</span></label><input type="text" class="port-input" id="anypt" placeholder="如 5443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>TUIC v5 <span class="pill">tupt</span></label><input type="text" class="port-input" id="tupt" placeholder="如 10443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Hysteria2 <span class="pill">hypt</span></label><input type="text" class="port-input" id="hypt" placeholder="如 11443，或点 🎲 随机" inputmode="numeric"></div>
         </div>
+        <p class="note" id="snell-client-note"><strong>Snell 客户端提醒：</strong>v2rayN 暂不支持将 Snell 订阅导入为独立节点；使用 Clash/Mihomo 客户端订阅 Snell v6 时，必须使用 Mihomo 1.19.34 或以上内核（仅更新客户端界面不够）。</p>
       </section>
 
       <section class="card">
@@ -250,13 +252,7 @@
         </div>
         </div>
         <div class="sep"></div>
-        <div class="row">
-          <label>VLESS+XUDP+Reality SNI <span class="pill">vx_sni</span></label>
-          <div class="ctl">
-            <input type="text" id="vx_sni" class="has-pick" placeholder="留空默认 pypi.org（Reality）；输入 auto 自动检测">
-            <select class="pick sni-pick" data-target="vx_sni"><option value="">选择…</option></select>
-          </div>
-        </div>
+
         <div class="row">
           <label>TUIC SNI <span class="pill">tu_sni</span></label>
           <div class="ctl">
@@ -389,7 +385,7 @@
         <div class="row">
           <label>密码 <span class="pill">passwd</span></label>
           <div class="ctl">
-            <input type="text" id="passwd" placeholder="留空自动生成（AnyTLS/HY2/TUIC）">
+            <input type="text" id="passwd" placeholder="留空自动生成（AnyTLS/HY2/TUIC/Snell）">
             <button type="button" class="mini" id="gen-passwd">生成</button>
           </div>
         </div>
@@ -832,7 +828,7 @@
       numEnv('mtpt', 'mtpt', envs);
     }
     // 直连协议端口
-    ['vlrt', 'vxpt', 'wspt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    ['vlrt', 'snpt', 'wspt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
     if (val('socks5-mode') === 'on') {
       numEnv('socks5pt', 'socks5pt', envs);
     }
@@ -883,7 +879,7 @@
         }
       }
     }
-    strEnv('vx_sni', 'vx_sni', envs);
+    strEnv('sn_version', 'sn_version', envs);
     strEnv('tu_sni', 'tu_sni', envs);
     strEnv('any_sni', 'any_sni', envs);
     strEnv('hy_sni', 'hy_sni', envs);

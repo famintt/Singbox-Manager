@@ -7,8 +7,9 @@ cli_add_usage() {
 
 协议:
   reality       VLESS+Vision+Reality (TCP)
-  xudp          VLESS+Reality+XUDP (TCP)
-  xudp-reality  VLESS+Reality+XUDP（xudp 别名）
+  snell         Snell v6 (TCP，默认)
+  snell-v5      Snell v5（兼容旧客户端）
+  snell-v6      Snell v6
   anytls        AnyTLS (TCP)
   tuic          TUIC v5 (UDP)
   hysteria2     Hysteria2 (UDP)
@@ -128,9 +129,13 @@ cli_add() {
       export vlrt="${port}"
       [ -n "${sni}" ] && export vl_sni="${sni}"
       ;;
-    xudp|vless-xudp|xudp-reality|vless-xudp-reality)
-      export vxpt="${port}"
-      [ -n "${sni}" ] && export vx_sni="${sni}"
+    snell|snell-v6)
+      export snpt="${port}"
+      export sn_version="6"
+      ;;
+    snell-v5)
+      export snpt="${port}"
+      export sn_version="5"
       ;;
     anytls)
       export anypt="${port}"

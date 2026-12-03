@@ -67,9 +67,15 @@ esac
 source "${ROOT_DIR}/sb.sh"
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.0.2" "v2.0.2" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.0" "v2.1.0" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
-assert_eval_true "UI 使用 VLESS+XUDP+Reality 标签" 'grep -q "VLESS+XUDP+Reality" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 默认 Snell v6" 'grep -q '\''value="6" selected>v6'\'' "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 提醒 v2rayN 订阅限制" 'grep -q "v2rayN 暂不支持将 Snell 订阅导入为独立节点" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "UI 提醒 Mihomo 最低内核" 'grep -q "Mihomo 1.19.34 或以上内核" "${ROOT_DIR}/interface/index.html"'
+assert_eval_true "CLI snell 默认 v6" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 6 ]; }; cli_add --protocol snell --port 24443)'
+assert_eval_true "CLI 显式 snell-v5 保留 v5" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 5 ]; }; cli_add --protocol snell-v5 --port 24443)'
+assert_eval_true "CLI 显式 snell-v6 为 v6" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 6 ]; }; cli_add --protocol snell-v6 --port 24443)'
 assert_eval_false "UI 不再暴露 XUDP 安全层选项" 'grep -q "vx_security" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 证书默认自签" 'grep -q '\''id="ws_cert_mode"'\'' "${ROOT_DIR}/interface/index.html" && grep -q '\''value="self" selected'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 自定义证书默认隐藏" 'grep -q '\''id="ws-custom-cert" style="display:none"'\'' "${ROOT_DIR}/interface/index.html"'
@@ -128,10 +134,10 @@ assert_eval_false "env_port 非法端口" 'vlrt=abc; env_port vlrt'
 assert_eval_false "env_port 端口越界" 'vlrt=70000; env_port vlrt'
 assert_eval_false "env_port 未设置" 'unset vlrt; env_port vlrt'
 assert_eval_true "auto_has_node_env 有 vlrt" 'vlrt=2083; auto_has_node_env'
-assert_eval_true "auto_has_node_env 有 vxpt" 'vxpt=5444; auto_has_node_env'
+assert_eval_true "auto_has_node_env 有 snpt" 'snpt=24443; auto_has_node_env'
 assert_eval_true "auto_has_node_env 有 argo" 'argo=vlpt; auto_has_node_env'
-assert_eval_false "auto_has_node_env 全空" 'unset vlrt vxpt wspt tupt anypt hypt socks5pt argo; auto_has_node_env'
-assert_eq "auto_collect_specs 收集 vxpt" "vless-xudp 5444" "$(vxpt=5444 auto_collect_specs)"
+assert_eval_false "auto_has_node_env 全空" 'unset vlrt snpt wspt tupt anypt hypt socks5pt argo; auto_has_node_env'
+assert_eq "auto_collect_specs 收集 snpt" "snell 24443" "$(snpt=24443 auto_collect_specs)"
 assert_eval_true "auto_argo_requested vlpt" 'argo=vlpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested trpt" 'argo=trpt; auto_argo_requested'
 assert_eval_false "auto_argo_requested 未设置" 'unset argo; auto_argo_requested'
@@ -425,6 +431,24 @@ assert_eval_true "XUDP-Reality 链接为 reality" 'build_share_link nxudp-realit
 assert_eval_false "XUDP-Reality 链接不带证书参数" 'build_share_link nxudp-reality | grep -qE "(pcs=|allow_insecure=|allowInsecure=)"'
 assert_eval_true "XUDP-Reality 链接 fragment 正确" 'build_share_link nxudp-reality | grep -q "#XUDP-Reality$"'
 
+# --- Snell v5/v6：sing-box 原生 inbound；无 TLS/Reality；Surge/Loon 行 ---
+json_set_record "${NODES_FILE}" "nsnell" '{"protocol":"snell","name":"Snell","port":24443,"snell_version":5}'
+json_set_record "${SECRETS_FILE}" "nsnell" '{"password":"snell-test-pass-1234"}'
+render_inbound_for_tag nsnell >"${tmpcfg}" 2>/dev/null
+assert_eq "Snell inbound type" "snell" "$(jq -r '.type' "${tmpcfg}")"
+assert_eq "Snell inbound version" "5" "$(jq -r '.version' "${tmpcfg}")"
+assert_eq "Snell inbound psk" "snell-test-pass-1234" "$(jq -r '.psk' "${tmpcfg}")"
+assert_eval_true "Snell 不带 TLS" 'jq -e ".tls == null" "${tmpcfg}" >/dev/null'
+assert_eval_true "Snell 链接为 Surge/Loon 行" 'server_ip=203.0.113.10 build_share_link nsnell | grep -q "^Snell = snell, 203.0.113.10, 24443, psk=snell-test-pass-1234, version=5, reuse=true, tfo=true$"'
+json_set_field "${NODES_FILE}" "nsnell" "snell_version" 6
+render_inbound_for_tag nsnell >"${tmpcfg}" 2>/dev/null
+assert_eq "Snell v6 inbound version" "6" "$(jq -r '.version' "${tmpcfg}")"
+assert_eval_true "Snell v6 链接版本" 'server_ip=203.0.113.10 build_share_link nsnell | grep -q "version=6"'
+json_set_record "${NODES_FILE}" "nsnell" '{"protocol":"snell","name":"Snell","port":24443}'
+render_inbound_for_tag nsnell >"${tmpcfg}" 2>/dev/null
+assert_eq "Snell 缺省版本渲染为 v6" "6" "$(jq -r '.version' "${tmpcfg}")"
+assert_eval_true "Snell 缺省版本链接为 v6" 'server_ip=203.0.113.10 build_share_link nsnell | grep -q "version=6"'
+
 # --- fp 局部变量隔离（Bug #5）：hy2 自签时 fp 不得泄漏到全局 ---
 assert_eval_true "hy2 fp 不泄漏到全局" 'unset fp; build_share_link n2b >/dev/null; [ -z "${fp:-}" ]'
 
@@ -617,7 +641,7 @@ else
   printf 'SKIP (DoH 不可达，fail-open 路径): argo_domain_resolvable 无效域名拒绝
 ' >&2
 fi
-assert_eval_false "download_file_multi 全部源失败返回非零" 'download_file_multi "${TEST_ROOT}/dl.out" "https://sbm.invalid/nonexist-a" "https://sbm.invalid/nonexist-b"'
+assert_eval_false "download_file_multi 全部源失败返回非零" 'download_file_multi "${TEST_ROOT}/dl.out" "https://127.0.0.1:1/nonexist-a" "https://127.0.0.1:1/nonexist-b"'
 
 # --- CLI 用法输出 ---
 assert_eval_true "print_cli_usage 可执行" 'print_cli_usage | grep -q "用法"'
@@ -628,25 +652,13 @@ assert_eval_true "ws_mode=cdn 与 cdn_port 写入节点记录" 'jq -e "to_entrie
 assert_eval_true "cdn_sni 未显式设置时默认同连接地址" 'jq -e "to_entries[] | select(.value.port == 20837 and .value.cdn_sni == \"cdn.example.com\")" "${NODES_FILE}" >/dev/null'
 # v0.3.0：ws_cdn 专用前缀优先于共享与旧名
 ENV_NAME=Sm2 ENV_WS_CDN_VLESS_CF_HOST=per-proto.example.com ENV_WS_CDN_VLESS_CF_PT=2096 ENV_WS_CDN_SNI=shared-sni.example.com ENV_WS_MODE=cdn auto_add_vless_ws_tls 20838
-# --- VLESS+XUDP 自动安装记录（防止 jq 行继续符/参数错误回归） ---
-# XUDP 固定 Reality，需要 sing-box 生成密钥对；此处在通用 stub 初始化前先提供最小 stub。
-XUDP_STUB_BIN="${TEST_ROOT}/xudp-bin"
-mkdir -p "${XUDP_STUB_BIN}"
-cat >"${XUDP_STUB_BIN}/sing-box" <<'EOF'
-#!/usr/bin/env bash
-if [ "${1:-}" = "generate" ] && [ "${2:-}" = "reality-keypair" ]; then
-  printf 'PrivateKey: %s\n' "$(openssl rand -base64 32 | tr -d '\n')"
-  printf 'PublicKey: %s\n' "$(openssl rand -base64 32 | tr -d '\n')"
-  exit 0
-fi
-exit 0
-EOF
-chmod 0755 "${XUDP_STUB_BIN}/sing-box"
-export SINGBOX_BIN="${XUDP_STUB_BIN}/sing-box"
-ENV_NAME=Xu ENV_UUID=44444444-5555-6666-7777-888888888888 ENV_VX_SNI=www.bing.com auto_add_vless_xudp 20839
-assert_eq "auto_add_vless_xudp 节点协议" "vless-xudp" "$(jq -r 'to_entries[] | select(.value.port == 20839) | .value.protocol' "${NODES_FILE}")"
-assert_eq "auto_add_vless_xudp 节点 SNI" "www.bing.com" "$(jq -r 'to_entries[] | select(.value.port == 20839) | .value.reality_server' "${NODES_FILE}")"
-assert_eq "auto_add_vless_xudp secret UUID" "44444444-5555-6666-7777-888888888888" "$(jq -r 'to_entries[] | select(.value.uuid == "44444444-5555-6666-7777-888888888888") | .value.uuid' "${SECRETS_FILE}")"
+# --- Snell 自动安装记录 ---
+ENV_NAME=Sn ENV_PASSWD=snell-test-pass-1234 auto_add_snell 24443
+assert_eq "auto_add_snell 节点协议" "snell" "$(jq -r 'to_entries[] | select(.value.port == 24443) | .value.protocol' "${NODES_FILE}")"
+assert_eq "auto_add_snell 默认版本" "6" "$(jq -r 'to_entries[] | select(.value.port == 24443) | .value.snell_version' "${NODES_FILE}")"
+assert_eval_true "auto_add_snell PSK" 'jq -e "to_entries[] | select(.value.password == \"snell-test-pass-1234\")" "${SECRETS_FILE}" >/dev/null'
+ENV_NAME=Sn5 ENV_PASSWD=snell-test-pass-1234 ENV_SN_VERSION=5 auto_add_snell 24444
+assert_eq "auto_add_snell 显式 v5 保持不变" "5" "$(jq -r 'to_entries[] | select(.value.port == 24444) | .value.snell_version' "${NODES_FILE}")"
 assert_eval_true "ws_cdn_vless_* 覆盖共享/旧名值" 'jq -e "to_entries[] | select(.value.port == 20838 and .value.preferred_domain == \"per-proto.example.com\" and .value.cdn_port == 2096 and .value.cdn_sni == \"shared-sni.example.com\")" "${NODES_FILE}" >/dev/null'
 
 # --- v0.3.3：Argo 独立优选域名/端口（argo_cdn_host/argo_cdn_port 独立于 WS-CDN） ---
@@ -1080,20 +1092,17 @@ assert_eval_true "mtp_run_args 空模式回退 v4" 'mtp_run_args 20086 eeabcd | 
 # 生成的 tg 链接可解码回原文：0xee + secret(16字节) + domain ascii
 assert_eval_true "mtp_tg_secret 可解码回原文" 's="$(mtp_tg_secret "cafebabecafebabecafebabecafebabe" "www.apple.com")"; p="$(printf %s "$s" | sed "s/-/+/g;s/_/\//g")"; while [ $(( ${#p} % 4 )) -ne 0 ]; do p="$p="; done; h="$(printf %s "$p" | base64 -d 2>/dev/null | od -A n -t x1 | tr -d " \n")"; [[ "$h" == "eecafebabecafebabecafebabecafebabe7777772e6170706c652e636f6d" ]]'
 
-# --- v1.9.4：XUDP 固定为 Reality ---
-ENV_NAME=Td ENV_UUID=99999999-8888-7777-6666-555555555555 ENV_VX_SNI=www.apple.com auto_add_vless_xudp 20841 >/dev/null
-assert_eq "默认 XUDP 节点协议" "vless-xudp" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.protocol' "${NODES_FILE}")"
-assert_eq "默认 XUDP 使用 Reality SNI" "www.apple.com" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.reality_server' "${NODES_FILE}")"
-assert_eval_true "默认 XUDP 生成 Reality 公钥" 'jq -e "to_entries[] | select(.value.port == 20841) | .value.public_key | length > 0" "${NODES_FILE}" >/dev/null'
-assert_eval_true "默认 XUDP 生成 Reality 私钥" 'jq -e "to_entries[] | select(.value.private_key != null and (.value.private_key | length) > 0)" "${SECRETS_FILE}" >/dev/null'
-
-assert_eq "XUDP 节点名保留机器名大小写" "Td-XUDP" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.name' "${NODES_FILE}")"
+# --- Snell 默认版本/节点名 ---
+ENV_NAME=Td ENV_PASSWD=snell-test-pass-1234 auto_add_snell 20841 >/dev/null
+assert_eq "默认 Snell 节点协议" "snell" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.protocol' "${NODES_FILE}")"
+assert_eq "默认 Snell 版本" "6" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.snell_version' "${NODES_FILE}")"
+assert_eq "默认 Snell 节点名保留机器名大小写" "Td-Snell" "$(jq -r 'to_entries[] | select(.value.port == 20841) | .value.name' "${NODES_FILE}")"
 
 # 节点显示名：机器名原样保留，协议名固定大小写，不强制大写机器名。
 assert_eq "命名：小写机器名+Reality" "hk-yt-Reality" "$(ENV_NAME=hk-yt node_display_name Reality)"
 assert_eq "命名：大小写机器名+AnyTLS" "HK-YT-AnyTLS" "$(ENV_NAME=HK-YT node_display_name AnyTLS)"
 assert_eq "命名：TUIC" "TUIC" "$(ENV_NAME= node_display_name TUIC)"
-assert_eq "命名：XUDP" "MiXeD-XUDP" "$(ENV_NAME=MiXeD node_display_name XUDP)"
+assert_eq "命名：Snell" "MiXeD-Snell" "$(ENV_NAME=MiXeD node_display_name Snell)"
 
 
 

@@ -2,7 +2,7 @@
 
 **在线一键命令生成器：<https://sbm.1733.dpdns.org>**（即本仓库 `interface/worker.js` 的部署，可自行用 Pages/Workers 托管）—— 填协议端口即可生成下面的环境变量一键安装命令。
 
-面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / VLESS+XUDP+Reality / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
+面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
 ## 快速安装
 
@@ -29,7 +29,7 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `vlrt` `vxpt` `wspt` `tupt` `anypt` `hypt` `socks5pt` | 各协议端口，填了即启用（`vxpt`=VLESS+XUDP+Reality） | 不启用 |
+| `vlrt` `snpt` `wspt` `tupt` `anypt` `hypt` `socks5pt` | 各协议端口，填了即启用（`snpt`=Snell，默认端口 24443） | 不启用 |
 | `argo=vlpt` `argo_pt` | 启用 VLESS-Argo；本地端口（`argo` 也可直接填 2-65535 的数字作为本地端口，等价于 `argo=vlpt argo_pt=数字`；`1`/`true` 仍为纯开关语义） | 8001 |
 | `agn` `agk` | Argo 固定隧道域名 + Token（临时隧道留空） | 临时隧道 |
 | `cdn_host` | CDN 中转连接地址（优选 IP/域名），WS-TLS CDN 使用（Argo 也可回退使用） | `saas.sin.fan` |
@@ -46,9 +46,9 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `ws_cdn_vless_cf_host/ws_cdn_vless_cf_pt/ws_cdn_vless_sni` | VLESS 专属覆盖（优先于 `ws_cdn_*` 共享值） | 共享值 |
 | `confirm_default_cdn=1` | 确知并接受默认优选域名时消除对应警告 | 未设置 |
 | `uuid` | VLESS/TUIC 共用 UUID | 自动生成 |
-| `passwd` | AnyTLS/HY2/TUIC 密码 | 自动生成 |
+| `passwd` | AnyTLS/HY2/TUIC/Snell 密码（Snell 即 PSK，v6 至少 12 字符） | 自动生成 |
 | `name` | 节点名前缀（生成 `HK-Reality` 等） | 内置默认名 |
-| `vl_sni` `vx_sni` `ws_host` `tu_sni` `any_sni` `hy_sni` | 各协议 SNI（ws_host 仅供命令行 `ws_mode=direct` 直连用；界面 WS 已仅 CDN，SNI/Host 用 `ws_cdn_sni`；vx_sni 默认 `pypi.org`） | 见说明 |
+| `vl_sni` `ws_host` `tu_sni` `any_sni` `hy_sni` | 各协议 SNI（ws_host 仅供命令行 `ws_mode=direct` 直连用；界面 WS 已仅 CDN，SNI/Host 用 `ws_cdn_sni`） | 见说明 |
 | `ws_path` | WS 路径 | 随机 |
 | `up_mbps` `down_mbps` | HY2 带宽 | 200 |
 | `socks5_username` `socks5_password` | SOCKS5 账号 | user / 随机 |
@@ -75,17 +75,25 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `debug_flag` | 调试日志开关（1=debug） | 0 |
 | `sub_port` | 临时订阅 HTTP 服务监听端口（仅 `127.0.0.1`，不占公网端口） | `18080` |
 
-## VLESS+XUDP+Reality（主线）
+## Snell（v5/v6）
 
-`vxpt=端口` 会创建一个 **VLESS+XUDP+Reality（TCP）** 入站，服务端不依赖 `multiplex`；UDP 由客户端的 XUDP 封装承载。XUDP 固定使用 Reality，不再提供 TLS 安全层选项；CLI 别名 `--protocol xudp-reality` 等价于默认主线。分享链接带 `packetEncoding=xudp`（Xray 分享链接的 query 名）。Reality 链接不需要证书参数。
+`snpt=端口` 会创建一个 **Snell v6** 入站（sing-box 1.14+ 原生实现；默认版本 **6**，默认端口 **24443**）。Snell 是 Surge 系协议，支持 TCP + UDP over TCP；不需要 Reality 密钥、证书或 SNI。
 
-客户端手工配置时对应字段：
+```bash
+snpt=24443 sn_version=6 name='HK' bash <(curl -fsSL .../install.sh) rep
+# 或
+sbm add --protocol snell --port 24443
+```
 
-- Xray：`"packetEncoding": "xudp"`（VLESS outbound）
-- sing-box：`"packet_encoding": "xudp"`（VLESS outbound）
-- Mihomo/Clash.Meta：`packet-encoding: xudp`，并保持 `udp: true`
+- 默认 `sn_version=6`，PSK 至少 12 字符；Clash/Mihomo 客户端必须使用 **Mihomo 1.19.34 或以上内核**。如需兼容旧客户端，可显式设置 `sn_version=5`。已有显式指定版本的节点不会自动迁移。
+- `passwd` 即 PSK；留空自动生成 16 字节随机值。
+- Snell 没有官方通用 URI；`sbm list` 输出的是 Loon/Surge 通用行：
+  `名称 = snell, 服务器, 端口, psk=..., version=6, reuse=true, tfo=true`
+  Sub-Store 可直接解析该行并转换为 Surge/Mihomo/sing-box。
+- CLI：`--protocol snell`、`snell-v5`、`snell-v6`；旧 `vless-xudp` 节点仍可读取/显示，但新建节点不再提供。
+- 服务端配置（由 sbm 生成）核心字段：`type=snell`、`version`、`psk`、`listen_port`；不包含 TLS/Reality。
 
-XUDP 本质是“UDP over TCP”，适合 UDP 被 QoS/封锁时保底；游戏、语音、WebRTC 的延迟通常不如原生 UDP 的 TUIC/Hysteria2。主线之外仍保留原生 Reality/TUIC/HY2 作为低延迟线路。
+> v2rayN 暂不支持将 Snell 订阅导入为独立节点；选择 sing-box 核心不会改变这一订阅解析限制。Clash/Mihomo 订阅 Snell v6 需要 Mihomo **1.19.34+**，仅更新客户端界面不等于升级内核。
 
 ## WS-TLS + CDN（CF 证书方案）
 

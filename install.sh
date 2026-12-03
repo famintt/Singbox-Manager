@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.0.2"
-PACKAGE_NAME="singbox-manager-v2.0.2.tar.gz"
+PROJECT_VERSION="v2.1.0"
+PACKAGE_NAME="singbox-manager-v2.1.0.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="886be34715b784d525bb8152931482287704cae030a6458d294390a7e3f1ded3"
+PACKAGE_SHA256="b11c0327a3bba149ad62378c8c8de982615ddb10e9e6092cfd8824e5dbd20175"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
@@ -168,7 +168,7 @@ resolve_action() {
     printf '%s' "${action}"
     return 0
   fi
-  for var in vlrt vxpt wspt tupt anypt hypt socks5pt argo; do
+  for var in vlrt snpt wspt tupt anypt hypt socks5pt argo; do
     if [ -n "${!var:-}" ]; then
       printf 'ins'
       return 0

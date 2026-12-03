@@ -429,7 +429,7 @@ node_meta_array() {
 render_inbound_for_tag() {
   local tag="$1"
   local protocol name port uuid password cert_file key_file ws_path reality_server tls_server
-  local up_mbps down_mbps bbr_profile private_key short_id
+  local up_mbps down_mbps bbr_profile private_key short_id snell_version
   local __tfo
 
   # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
@@ -519,8 +519,24 @@ render_inbound_for_tag() {
           transport: { type: "ws", path: $ws_path, max_early_data: 2048, early_data_header_name: "Sec-WebSocket-Protocol" }
         }'
     ;;
+  snell)
+    snell_version="$(node_value "$tag" "snell_version")"
+    snell_version="${snell_version:-6}"
+    jq -n \
+      --arg tag "$tag" \
+      --arg password "$password" \
+      --argjson port "$port" \
+      --argjson version "$snell_version" '{
+        type: "snell",
+        tag: $tag,
+        listen: "::",
+        listen_port: $port,
+        version: $version,
+        psk: $password
+      }'
+    ;;
   vless-xudp)
-    # VLESS + XUDP：新节点固定 Reality；TLS 分支仅用于兼容旧节点。XUDP 是 VLESS 的 UDP 封装能力，
+    # 旧版 VLESS+XUDP 兼容渲染；新建节点使用 Snell。
     # 由客户端 packet_encoding=xudp 启用，服务端不需要 multiplex。
     # 不加 flow：优先保证 XUDP 的客户端兼容性。
     if [ -n "$reality_server" ] && [ -n "$private_key" ]; then
