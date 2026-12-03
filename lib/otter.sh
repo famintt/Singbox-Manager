@@ -1,0 +1,491 @@
+#!/usr/bin/env bash
+# Otter Proxy 侧车节点（https://github.com/virgo699/otter-proxy）
+#
+# otter 是自研协议：sing-box / mihomo / xray 都无法作为客户端连接它，所以
+# 不能像 tuic/hy2 那样写进入站配置。这里的做法是把上游 otter-server 作为
+# 独立侧车进程托管：每个 otter 节点一个配置目录、一份自签证书、一个 token、
+# 一个 otter:// 链接，链路生命周期跟随管理器（start/stop/restart/卸载）。
+#
+# 链接由邀请信息生成，只能被 otter-client 导入；主流客户端不认，因此不会
+# 出现在 Clash/sing-box 订阅里（订阅生成会跳过 otter 节点）。
+
+OTTER_RELEASE_BASE="${OTTER_RELEASE_BASE:-https://github.com/virgo699/otter-proxy/releases/latest/download}"
+OTTER_DEFAULT_SNI="${OTTER_DEFAULT_SNI:-www.apple.com}"
+
+otter_root_dir() {
+  printf '%s\n' "${BASE_DIR}/otter"
+}
+
+otter_bin_dir() {
+  printf '%s\n' "$(otter_root_dir)/bin"
+}
+
+otter_server_bin() {
+  printf '%s\n' "$(otter_bin_dir)/otter-server"
+}
+
+otter_node_dir() {
+  local tag="$1"
+  printf '%s/%s\n' "$(otter_root_dir)" "$tag"
+}
+
+otter_node_file() {
+  local tag="$1" name="$2"
+  printf '%s/%s\n' "$(otter_node_dir "$tag")" "$name"
+}
+
+otter_service_unit() {
+  local tag="$1"
+  printf '/etc/systemd/system/otter-%s.service\n' "$tag"
+}
+
+otter_asset_name() {
+  case "$(uname -m 2>/dev/null)" in
+  x86_64 | amd64) printf 'otter-proxy-linux-x86_64.tar.gz\n' ;;
+  aarch64 | arm64) printf 'otter-proxy-linux-aarch64.tar.gz\n' ;;
+  *) return 1 ;;
+  esac
+}
+
+otter_binary_ready() {
+  local bin
+  bin="$(otter_server_bin)"
+  [ -x "$bin" ]
+}
+
+# 下载并安装 otter-server（校验上游 SHA256SUMS）。已存在且可执行时跳过。
+otter_install_binary() {
+  local asset bin_dir bin tmp sums expected actual arch
+  if otter_binary_ready; then
+    return 0
+  fi
+  if ! asset="$(otter_asset_name)"; then
+    print_err "otter 不支持当前架构：$(uname -m 2>/dev/null)"
+    return 1
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    print_err "otter 需要 curl 下载二进制。"
+    return 1
+  fi
+  bin_dir="$(otter_bin_dir)"
+  bin="$(otter_server_bin)"
+  mkdir -p "$bin_dir" || return 1
+  tmp="$(mktemp -d 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/otter.$$")"
+  mkdir -p "$tmp" || return 1
+
+  print_info "下载 otter-server（${asset}）..."
+  if ! curl -fsSL --connect-timeout 15 --max-time 300 \
+    -o "$tmp/$asset" "${OTTER_RELEASE_BASE}/${asset}"; then
+    rm -rf "$tmp"
+    print_err "otter-server 下载失败：${OTTER_RELEASE_BASE}/${asset}"
+    return 1
+  fi
+  if curl -fsSL --connect-timeout 15 --max-time 60 -o "$tmp/SHA256SUMS" \
+    "${OTTER_RELEASE_BASE}/SHA256SUMS" 2>/dev/null; then
+    expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/SHA256SUMS" 2>/dev/null | head -1)"
+    if [ -n "$expected" ]; then
+      actual="$(sha256sum "$tmp/$asset" 2>/dev/null | awk '{ print $1 }')"
+      if [ "$expected" != "$actual" ]; then
+        rm -rf "$tmp"
+        print_err "otter-server 校验失败：期望 $expected，实际 $actual"
+        return 1
+      fi
+    fi
+  fi
+  if ! tar -xzf "$tmp/$asset" -C "$tmp" 2>/dev/null; then
+    rm -rf "$tmp"
+    print_err "otter-server 解包失败。"
+    return 1
+  fi
+  if ! install -m 0755 "$tmp/otter-proxy-linux-"*/otter-server "$bin" 2>/dev/null; then
+    rm -rf "$tmp"
+    print_err "otter-server 安装失败。"
+    return 1
+  fi
+  rm -rf "$tmp"
+  chmod 0755 "$bin" 2>/dev/null || true
+  print_ok "otter-server 已安装：$bin"
+}
+
+otter_new_token() {
+  if command -v openssl >/dev/null 2>&1; then
+    openssl rand -hex 16 2>/dev/null && return 0
+  fi
+  od -An -tx1 -N16 /dev/urandom 2>/dev/null | tr -d ' \n' && return 0
+  return 1
+}
+
+# 生成 otter 用的自签证书：必须是终端实体证书（CA:FALSE + serverAuth），
+# 否则 rustls 客户端报 CaUsedAsEndEntity 直接握手失败。
+# 证书与私钥都存 DER：上游用面向字节的方式读取 cert_file/key_file。
+otter_generate_cert() {
+  local dir="$1" sni="$2"
+  if [ -z "$sni" ]; then
+    sni="$OTTER_DEFAULT_SNI"
+  fi
+  if ! command -v openssl >/dev/null 2>&1; then
+    print_err "otter 需要 openssl 生成证书。"
+    return 1
+  fi
+  if ! openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$dir/key.pem" -out "$dir/cert.pem" \
+    -subj "/CN=${sni}" \
+    -addext "subjectAltName=DNS:${sni}" \
+    -addext "basicConstraints=critical,CA:FALSE" \
+    -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+    -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1; then
+    print_err "otter 证书生成失败。"
+    return 1
+  fi
+  openssl x509 -in "$dir/cert.pem" -outform DER -out "$dir/server.crt" 2>/dev/null || return 1
+  openssl pkcs8 -topk8 -nocrypt -in "$dir/key.pem" -outform DER -out "$dir/server.key" 2>/dev/null || return 1
+  chmod 600 "$dir/server.key" "$dir/key.pem" 2>/dev/null || true
+  rm -f "$dir/key.pem"
+  return 0
+}
+
+otter_write_invitation() {
+  local dir="$1" advertise="$2" sni="$3" token="$4" quic="$5"
+  local cert_b64 quic_json
+  cert_b64="$(base64 -w0 <"$dir/server.crt" 2>/dev/null || base64 <"$dir/server.crt" | tr -d '\n')" || return 1
+  quic_json="true"
+  if [ "$quic" = "0" ]; then
+    quic_json="false"
+  fi
+  printf '{"server":"%s","server_name":"%s","token":"%s","certificate":"%s","enable_quic":%s}\n' \
+    "$advertise" "$sni" "$token" "$cert_b64" "$quic_json" >"$dir/invitation.json" || return 1
+  chmod 600 "$dir/invitation.json" 2>/dev/null || true
+  return 0
+}
+
+# otter://<base64url(无填充) invitation.json>#<server_name>
+otter_link_from_invitation() {
+  local dir="$1" sni="$2" payload
+  payload="$(base64 -w0 <"$dir/invitation.json" 2>/dev/null || base64 <"$dir/invitation.json" | tr -d '\n')" || return 1
+  payload="$(printf '%s' "$payload" | tr '+/' '-_' | tr -d '=')"
+  printf 'otter://%s#%s\n' "$payload" "$sni"
+}
+
+otter_write_server_toml() {
+  local dir="$1" port="$2" token="$3" quic="$4"
+  {
+    printf 'listen_tcp = "0.0.0.0:%s"\n' "$port"
+    if [ "$quic" = "0" ]; then
+      printf 'listen_quic = ""\n'
+      printf 'enable_quic = false\n'
+    else
+      printf 'listen_quic = "0.0.0.0:%s"\n' "$port"
+      printf 'enable_quic = true\n'
+    fi
+    printf 'token = "%s"\n' "$token"
+    printf 'cert_file = "%s/server.crt"\n' "$dir"
+    printf 'key_file = "%s/server.key"\n' "$dir"
+  } >"$dir/server.toml" || return 1
+  chmod 600 "$dir/server.toml" 2>/dev/null || true
+  return 0
+}
+
+otter_node_running() {
+  local tag="$1" unit pid
+  unit="$(otter_service_unit "$tag")"
+  if [ -f "$unit" ] && systemd_available; then
+    [ "$(systemctl is-active "otter-${tag}.service" 2>/dev/null)" = "active" ] && return 0
+    return 1
+  fi
+  pid="$(cat "$(otter_node_file "$tag" pid)" 2>/dev/null || true)"
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+otter_start_node() {
+  local tag="$1" dir bin port unit pidfile
+  dir="$(otter_node_dir "$tag")"
+  port="$(node_value "$tag" port 2>/dev/null || true)"
+  if [ ! -f "$dir/server.toml" ] || [ -z "$port" ]; then
+    print_err "otter 节点缺少配置或端口：$tag"
+    return 1
+  fi
+  if otter_node_running "$tag"; then
+    return 0
+  fi
+  bin="$(otter_server_bin)"
+  if [ ! -x "$bin" ]; then
+    if ! otter_install_binary; then
+      return 1
+    fi
+  fi
+  local compat_env="" env_line=""
+  if otter_compat_required; then
+    if ! otter_ensure_gcompat; then
+      print_err "musl 系统需要 gcompat（glibc 兼容层）才能运行 otter，自动安装失败。"
+      return 1
+    fi
+    if ! otter_ensure_compat_lib; then
+      return 1
+    fi
+    compat_env="LD_PRELOAD=$(otter_compat_lib)"
+    env_line="Environment=${compat_env}
+"
+  fi
+  if systemd_available; then
+    unit="$(otter_service_unit "$tag")"
+    cat >"$unit" <<EOF
+[Unit]
+Description=Otter Proxy Server (${tag})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=${dir}
+${env_line}ExecStart=${bin} run --config ${dir}/server.toml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    if systemctl enable --now "otter-${tag}.service" >/dev/null 2>&1; then
+      return 0
+    fi
+    print_warn "otter 服务启动失败：otter-${tag}.service"
+    return 1
+  fi
+  pidfile="$(otter_node_file "$tag" pid)"
+  # setsid 彻底脱离当前会话，避免通过 SSH/管道调用时子进程抓住调用方 fd 导致卡住。
+  if command -v setsid >/dev/null 2>&1; then
+    (cd "$dir" && setsid ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
+      printf '%s\n' "$!" >"$pidfile")
+  else
+    (cd "$dir" && nohup ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
+      printf '%s\n' "$!" >"$pidfile")
+  fi
+  sleep 1
+  otter_node_running "$tag"
+}
+
+otter_stop_node() {
+  local tag="$1" unit pid pidfile
+  unit="$(otter_service_unit "$tag")"
+  if [ -f "$unit" ] && systemd_available; then
+    systemctl disable --now "otter-${tag}.service" >/dev/null 2>&1 || true
+    return 0
+  fi
+  pidfile="$(otter_node_file "$tag" pid)"
+  pid="$(cat "$pidfile" 2>/dev/null || true)"
+  if [ -n "$pid" ]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$pidfile"
+  return 0
+}
+
+otter_status_line() {
+  local tag="$1" dir port state
+  dir="$(otter_node_dir "$tag")"
+  port="$(node_value "$tag" port 2>/dev/null || true)"
+  state="stopped"
+  if otter_node_running "$tag"; then
+    state="running"
+  fi
+  printf '  %-14s 端口 %-6s %s\n' "$tag" "${port:-?}" "$state"
+}
+
+otter_sync_all() {
+  local tag rc=0
+  for tag in $(iter_node_tags 2>/dev/null); do
+    [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
+    otter_start_node "$tag" || rc=1
+  done
+  return "$rc"
+}
+
+otter_stop_all() {
+  local tag
+  for tag in $(iter_node_tags 2>/dev/null); do
+    [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
+    otter_stop_node "$tag" || true
+  done
+  return 0
+}
+
+# 创建/更新一个 otter 节点所需的全部文件（不落库，数据库写入由调用方完成）。
+# otter 官方 Release 只提供 glibc 构建：musl(Alpine) 与 glibc < 2.34 无法加载
+# （Error relocating otter-server: __res_init: symbol not found）。
+otter_libc_kind() {
+  # set -o pipefail 下 `ldd --version` 在 musl 上以非零退出（只打印 usage），
+  # 管道整体会被判失败，必须先取到文本再判断。
+  local out
+  out="$(ldd --version 2>&1 | head -n 1 || true)"
+  case "$out" in
+  *[Mm]usl*) printf 'musl\n' ;;
+  *) printf 'glibc\n' ;;
+  esac
+}
+
+otter_glibc_version() {
+  local v
+  v="$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')"
+  [ -n "$v" ] || return 1
+  printf '%s\n' "$v"
+}
+
+# musl(Alpine) 不提供 glibc 的 __res_init，官方 glibc 构建无法加载
+# （Error relocating otter-server: __res_init: symbol not found）。
+# 这里内置一个仅导出该符号的最小兼容库（gzip+base64），按架构落地并在启动时 LD_PRELOAD。
+OTTER_COMPAT_X86_64_SHA256='75c08de38b896781279d65dc94dc701e1a26c54cf87a4998ac19a44402a84926'
+OTTER_COMPAT_AARCH64_SHA256='2ee8511c6fa080e5d3a764566a8851b3b37159fb9ebf091f33e0c4277e6b8c23'
+
+otter_compat_expected_sha() {
+  case "$(uname -m)" in
+  x86_64) printf '%s\n' "$OTTER_COMPAT_X86_64_SHA256" ;;
+  aarch64) printf '%s\n' "$OTTER_COMPAT_AARCH64_SHA256" ;;
+  *) return 1 ;;
+  esac
+}
+
+otter_compat_payload() {
+  case "$(uname -m)" in
+  x86_64) printf '%s' 'H4sIAAAAAAACCu1bX2gcRRif3fsb0+QumoNqqrfaIhZxc5UK0fbShNNkxTbENgcRide93F5u4f6EvY0kAWlAI5QQ7ZNFn3xQEHzJY1oQLgTzXvqSFyEvhVZBkwdLpJh1dvebu9kx65WiD8X5we5vvm/mN9/s7Owcx3575a3zI6IgIIIAGkQtC6Eh4J0U7RtAnfjci55y2gaRP8ZDXkZxl2xdiLJZPi54mdY58STwMzyBvEzrwvY4ZBjPoJfXIY4kenUi6C6D7vIgw4KXoyAPwvEd9McymU7CrG4b2rF8AnmZzP2lO2bhUeKNg85vPnuRl0m8d7EujB4e5PZehHh+92FN8LJAxZVgzYyOZbFfaASpepGxgzDmALT/8JLxwsD6s5990/PDF+bnfz74au3HMQT1YWp9oCVcDg4LdjkC8/T82fD1G6t73b/c/q3b7/rS1NTROO/jP+7jj/j4Cz7+RXw8iUeZ6HHtTvBfceY80pp41JrPOOpAUg/TUa6oV3WUe3viQq6gGdqMXjc1Y+JCplyrahNqvqy5dYfX5KbnVbsDtawv2marh1zRUCtaTq8Wa9jv563jom7S64Cszx0Y/yTjX4p7N6gos2Ftn3M5TK0Jpz/KL1L+u5Q/QPl3KT+9z+1T/hDi4ODg4ODg4ODgeDwwPrnpsZXV9F6/TaGfbXp930woK6Etu7zcMDusnVhyyW63CYzbbzjtX7tp08kD5equsvHrOWVjP6AIW8qtA7MXd/ARdBC1doqx5Jst/VL6S1yF5kazysfpEbuoXL1jdikr6Tw2rMRpfL47Y1kWru63q3HdavqDmF0nYXsr9B4+C1Okv81iUY4lP3GuJZYcQlgWd2QvZvEYx5yhppMxJ4yVuI//hU7dG8DdE829l7GRxZXrtjW1yc4PBwcHBwcHBwcHBwcHB8fjCKEvcMZ+T2q/I0vsWRZ5P0ze9wqLF5EwHxf6jkSi13CjY8g9ftq1LOdd43B3/FMx0xUewQ34dHJwcHBwcHBwcHBwcPxvQPI1SX7mEVIBdheYJP/0abBJ3mcf2OS/5DPAJP/zGFP/+4FVcwqQtElyMaOQrElylFNQ/wTYy8AkX/YocAT4WtAbpwHcwbR/jhnPA8sdD8k5/QPswH803yQP/ZEx5NJoJvOG9NJweVavatKp0/KrcuokMEJyvVQ3DVPNI7laMzV5pjonzxq1Wc0wFyhXfk4vF17RC8ixSmq9hOTCQrW+UHHZNJBsaGXVNpDsZPzKpjaPz07usayVIC+4VDBaltsypxqGuuC2JGXcjVrRp3G4Gu6joJoqkvP1OpKna5WKVjX/jfnthDVBcoX98uoRsw4QtT5ovV8+PwH7LcUpfNzHa6iZqxzwcorRsfHPwDWIzHNAeBu1nhuB0pP1nYFQIvNcEV5m4gmM/Q6MTWSeK8INn/GT+FlE5eZT+wjhQJv47zP6eJxhRsCkyyOV0ZN9i3C7+DPga94/ycu9be7/HKM/Knn5bJv1Z38H0E2Ns/m9hXx4+yjDK/iIUXqyD08+pP468ubUN7+bId/TCMy+zdyHr+H6ib4BefeNfs/25Rv/W0bfFKT+efwE34OP6CXQR0E/zrSXGHsN4v9tn0h5f8/Y9UPzYb8dJ0B/o836+wvZQSP44DUAAA==' ;;
+  aarch64) printf '%s' 'H4sIAAAAAAACCu3VX2hbVRzA8XNv0jRbZ+1mZZ0bW1r3UEFDlYKdTpd0alQ2maWCL5qmS7oG0rQkmWzrw6Y4FJyyMmET3Bi++AeEPRTsBLXb02AoQnFMYWMOlMEmRqfS4NJ4cu+5zb1nzTpBfPp+4OaX87vnd+7Nuefc7H1yy1OmYQiHT3wmai0hIiqed2Ujokc0ys+7RauVbRD1BRu9Uahxqp8BeRTLdrZYNjyxzbTz20xvnanqxJxKzxmeeFw1nRhU3fzqOKPyelwvvNGv4rafCsnq956A3dZjt/BGp+55WRcQt69FxT51vXrz0qLmw4mG67qt1vMTIvbcC+KXN3+fOdL6xcn8G+9FTz770qcrxqOfC3U+6Jp/sU9+90eNam6JPJbKo31j4PDJt39rvjrza/Ot7tknV8GUf6H8cvWkah6TR2iBMbbUyd9bJ99YJ5+sk98jjxXyl4UC3vWw18rffP+GlV8qOvWHFx9KZ9Mi/kz/1ngylUvtSOcLqVz/1s2Z0WyqPzGYSdnnFj4T374rUR0gkUnvqTZrI8SHcomRVDydHRqV+XrZvPyaLrjXgU/d9zW1+Wa1/IH5TWl68k77fEXtQ7+9JhyXXHn31Fxx5d37vejKu6ds1pVvdOWnVN7Urjvtyruve8aVd49THv/q47JPTJTHT3007Yufm78fmS/KsPyHWKnl9OMTIXPduXUh33fOYZ27KM9dts9Z7cuybW6qtX+W7Q67LRfEQbmwJuQr8mC7jJuEuDotRP+Psl/7bKyUEGKy6DM+EbKvdR9a/3Yhznbc2DsTXfbqW+03oodOyf6XZW3vH7HSoFVrzteWx7+0ftP1JlG6S9YPdEQ2yMf18CXZX1yLleRWnbTGF5HSN5XK4e/lYZ0rqnNCnpteNXFW5kNiX99Ah9hwvSlSKo+ftubI6nsjVooYYrI6f4Y1ljhYvWZ7RExUa6dlbXVO5fgrv5aHfEH02ffmnW9jte/RbvXuvzJXqVT3cVulUhmQsV/G6mKdlPGItXYqlSntPWfs6RP+XWuN1cvWWbk2ebwrx+ly9btfHidkbqPKhdT/0fk5+zoi2hw66j/m6z1k9l+8MGO9q9aod0GrvKb1Tn6iueWoecyIXbzQ7Iz7ujw65fmgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA4rjXY8YCKy1R+ym/HO1S7M2DHVapdLBtWXK3aQRXvUXFWnV+jnf9zrjJq1dunRYMzvs+O6jIiZNpxqWrvV7FJxTYVVZk4XrEHVGXiaRVbVWxUcaWKY35v/oTPe5/TKi7RrrdW+z1/V+zfo36OKKm2739+jt/6F45izviXI9kzGNu8+ZFQZzQzls6mQg92hx8Kd92nohDh/HC+kCskBkU4O1pIhXdkd4YHd6YzyQfSSWG1hhP5YRFO7s7md4/YsZAT4Vwqk6g21LexTEGE09m0/CykdsnPIdkQ4dRwfCiXGEnFh5O5WsvuGU/kconddk/nuxwwMZLeLi88KsdIJgoJER7M50V4++jISCpb+E/mt0mtFWd9nTG8cb3W36+1q+vmL7k2nHpn/TuxS1vPQa2+U92Dqe0PJwaN2nV9rnpn3XapvKntNyfu166nr5oeNbap7RcnTte5f+f6vaq+V9t/TnzaVd+yQP0WdU8B7f3kxJZF5j+m1ev7ZJvWXx+vT6sPNXhjUJuwkFb/olbvvE+duNj9v6zqnfnvCXhj9yL1Ga1+LOCNR7T++vp7RR7NrufrvP+L5YX7B7X4mjzudNU7/w+zt1n/jpq7+feq816bU+9/w/u7g9pzPKx+v/5/cbxitwcWuf77Wn1tJo1b3r/jA5Wr7Q9TRWN+f92q/kN1pa6b+nn/Z/X9644L/SetVz1OLLL//wGHBALeGAYBAA==' ;;
+  *) return 1 ;;
+  esac
+}
+
+otter_compat_lib() {
+  printf '%s/librescompat.so\n' "$(otter_bin_dir)"
+}
+
+# musl 上执行 glibc 二进制还需要 gcompat 提供 ELF 解释器与基础符号。
+otter_ensure_gcompat() {
+  if [ "$(otter_libc_kind)" != "musl" ]; then
+    return 0
+  fi
+  command -v apk >/dev/null 2>&1 || return 1
+  apk info -e gcompat >/dev/null 2>&1 && return 0
+  print_info "musl 系统缺少 gcompat，正在安装（otter 需要 glibc 兼容层）……"
+  apk add --no-cache gcompat >/dev/null 2>&1 || return 1
+  apk info -e gcompat >/dev/null 2>&1
+}
+
+otter_compat_required() {
+  [ "$(otter_libc_kind)" = "musl" ]
+}
+
+otter_compat_file_ok() {
+  local file="$1" want
+  [ -f "$file" ] || return 1
+  want="$(otter_compat_expected_sha)" || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    [ "$(sha256sum "$file" | awk '{print $1}')" = "$want" ] || return 1
+  fi
+  return 0
+}
+
+otter_ensure_compat_lib() {
+  local lib payload tmp
+  lib="$(otter_compat_lib)"
+  otter_compat_file_ok "$lib" && return 0
+  payload="$(otter_compat_payload)" || return 1
+  mkdir -p "$(otter_bin_dir)" || return 1
+  tmp="${lib}.tmp.$$"
+  if ! (printf '%s' "$payload" | base64 -d | gzip -dc >"$tmp") 2>/dev/null; then
+    rm -f -- "$tmp"
+    print_err "解压 otter 兼容库失败（需要 base64 与 gzip）。"
+    return 1
+  fi
+  chmod 0644 "$tmp" 2>/dev/null || true
+  if ! otter_compat_file_ok "$tmp"; then
+    rm -f -- "$tmp"
+    print_err "otter 兼容库校验失败。"
+    return 1
+  fi
+  mv -f -- "$tmp" "$lib"
+}
+
+otter_platform_supported() {
+  local arch kind glibc
+  arch="$(uname -m)"
+  case "$arch" in
+  x86_64 | aarch64) ;;
+  *) return 1 ;;
+  esac
+  kind="$(otter_libc_kind)"
+  # musl 由内置兼容库支撑（见 otter_ensure_compat_lib）
+  [ "$kind" = "musl" ] && return 0
+  glibc="$(otter_glibc_version)" || return 1
+  # glibc 需要 >= 2.34（__res_init）
+  [ "$(printf '%s\n2.34\n' "$glibc" | sort -V | head -n 1)" = "2.34" ]
+}
+
+otter_platform_reason() {
+  local arch kind glibc
+  arch="$(uname -m)"
+  case "$arch" in
+  x86_64 | aarch64) ;;
+  *) printf 'otter 仅支持 x86_64/aarch64（当前 %s）' "$arch"; return 0 ;;
+  esac
+  kind="$(otter_libc_kind)"
+  glibc="$(otter_glibc_version 2>/dev/null)" || glibc="?"
+  if [ "$kind" = "musl" ]; then
+    printf 'Otter 兼容库生成失败（musl，glibc %s）' "$glibc"
+    return 0
+  fi
+  printf 'Otter 需要 glibc >= 2.34（当前 %s）' "$glibc"
+}
+
+otter_prepare_node() {
+  if ! otter_platform_supported; then
+    print_warn "$(otter_platform_reason)；本机跳过 Otter，其余节点不受影响。"
+    return 1
+  fi
+  local tag="$1" port="$2" sni="$3" advertise="$4" quic="$5" token="$6"
+  local dir
+  dir="$(otter_node_dir "$tag")"
+  mkdir -p "$dir" || return 1
+  chmod 700 "$dir" 2>/dev/null || true
+  if [ -z "$token" ]; then
+    token="$(otter_new_token)" || return 1
+  fi
+  if [ ! -f "$dir/server.crt" ] || [ ! -f "$dir/server.key" ]; then
+    otter_generate_cert "$dir" "$sni" || return 1
+  fi
+  otter_write_server_toml "$dir" "$port" "$token" "$quic" || return 1
+  otter_write_invitation "$dir" "$advertise" "$sni" "$token" "$quic" || return 1
+  otter_link_from_invitation "$dir" "$sni" >"$dir/link.txt" || return 1
+  chmod 600 "$dir/link.txt" 2>/dev/null || true
+  printf '%s\n' "$token" >"$dir/token" || return 1
+  chmod 600 "$dir/token" 2>/dev/null || true
+  return 0
+}
+
+otter_node_link() {
+  local tag="$1" file
+  file="$(otter_node_file "$tag" link.txt)"
+  [ -f "$file" ] || return 1
+  head -1 "$file"
+}
+
+otter_remove_node() {
+  local tag="$1" dir
+  dir="$(otter_node_dir "$tag")"
+  otter_stop_node "$tag" || true
+  rm -f "$(otter_service_unit "$tag")" 2>/dev/null || true
+  if systemd_available; then
+    systemctl daemon-reload >/dev/null 2>&1 || true
+  fi
+  rm -rf "$dir"
+  return 0
+}
+
+otter_remove_all() {
+  local tag
+  for tag in $(iter_node_tags 2>/dev/null); do
+    [ "$(node_value "$tag" protocol 2>/dev/null || true)" = "otter" ] || continue
+    otter_remove_node "$tag" || true
+  done
+  rm -rf "$(otter_root_dir)"
+  return 0
+}

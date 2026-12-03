@@ -667,6 +667,10 @@ render_inbound_for_tag() {
         + (if ($down_mbps > 0) then { down_mbps: $down_mbps } else {} end)
         + (if ($bbr_profile != "") then { bbr_profile: $bbr_profile } else {} end)'
     ;;
+  otter)
+    # otter 是独立侧车进程（otter-server），不写入 sing-box 入站配置。
+    return 0
+    ;;
   socks5)
     jq -n \
       --arg tag "$tag" \

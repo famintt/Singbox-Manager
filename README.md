@@ -154,6 +154,32 @@ sbm un        卸载
 
 分享链接默认使用 IPv4；菜单「9. 全局设置」可切换 `v4 / v6 / auto`（仅双栈机器需要调整）。
 
+## Otter 节点（自研协议侧车）
+
+otter（https://github.com/virgo699/otter-proxy）是自研协议：sing-box / mihomo / xray 都不能作为客户端连接它。因此管理器把它做成**独立侧车进程**托管，而不是写进入站配置：
+
+- 每个 otter 节点一个目录：`${BASE_DIR}/otter/<tag>/`，含 `server.toml`（DER 证书 + 私钥 + token）、`invitation.json`、`link.txt`；
+- 证书必须是终端实体证书（`CA:FALSE` + `serverAuth`），上游用 rustls 校验，用普通自签会报 `CaUsedAsEndEntity`；
+- 服务端二进制首次使用时从上游 Release 下载并校验 `SHA256SUMS`，装在 `${BASE_DIR}/otter/bin/otter-server`；
+- 链接形如 `otter://<base64url(JSON)>#<server_name>`，**只能由 otter-client 导入**，不会出现在 Clash / sing-box / v2rayN 订阅里；
+- 生命周期跟随管理器：`start`/`stop`/`restart` 会同步侧车，删除节点或卸载管理器会停掉并清理侧车与 unit。
+
+```bash
+# 端口下一行紧跟 Hysteria2，指定 SNI 与 QUIC
+otpt=24444 ot_sni=www.apple.com ot_quic=1 name='HK' bash xm.sh rep
+```
+
+- `otpt`：otter 端口（必填）；
+- `ot_sni`：证书 CN/SAN 与链接里的 `server_name`，默认 `www.apple.com`；
+- `ot_quic`：`1` 同时监听 QUIC（UDP，与 TCP 同端口），`0` 只开 TCP；
+- `ot_advertise`：链接里对外公布的地址，默认取 `direct_host` / `server_ip` / 公网 IP 加端口。
+
+管理器只负责生成链接；客户端需要自行下载 otter-client 并用该链接导入：
+
+```bash
+otter-client run --link 'otter://...#www.apple.com' --socks-listen 127.0.0.1:1080
+```
+
 ## 订阅设置（v2.0.0）
 
 支持三种模式：固定 Worker、Sub-Store 直报、临时隧道。推荐固定 Worker 或 Sub-Store；两者都使用固定后端，服务器重启后订阅 URL 不变。

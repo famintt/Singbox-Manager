@@ -215,6 +215,7 @@
           <div class="pitem"><label>AnyTLS <span class="pill">anypt</span></label><input type="text" class="port-input" id="anypt" placeholder="如 5443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>TUIC v5 <span class="pill">tupt</span></label><input type="text" class="port-input" id="tupt" placeholder="如 10443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Hysteria2 <span class="pill">hypt</span></label><input type="text" class="port-input" id="hypt" placeholder="如 11443，或点 🎲 随机" inputmode="numeric"></div>
+          <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444（侧车进程，需 otter-client 导入）" inputmode="numeric"></div>
         </div>
         <p class="note" id="snell-client-note"><strong>Snell 客户端提醒：</strong>v2rayN 暂不支持将 Snell 订阅导入为独立节点；使用 Clash/Mihomo 客户端订阅 Snell v6 时，必须使用 Mihomo 1.19.34 或以上内核（仅更新客户端界面不够）。</p>
       </section>
@@ -838,7 +839,7 @@
       numEnv('mtpt', 'mtpt', envs);
     }
     // 直连协议端口
-    ['vlrt', 'snpt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
+    ['vlrt', 'snpt', 'tupt', 'anypt', 'hypt', 'otpt'].forEach(function (k) { numEnv(k, k, envs); });
     var wsOn = val('ws-mode') === 'cdn' && !!val('wspt');
     if (wsOn) numEnv('wspt', 'wspt', envs);
     if (val('socks5-mode') === 'on') {

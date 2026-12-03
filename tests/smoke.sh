@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.4" "v2.1.4" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.6" "v2.1.6" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
@@ -1146,6 +1146,76 @@ delete_all_nodes >/dev/null 2>&1 || true
 rm -rf "${TEST_ROOT}"
 
 echo
+# --- 依赖归属回执 -----------------------------------------------------------
+DEP_SCRATCH="$(mktemp -d)"
+printf '#!/bin/sh\ntrue\n' > "${DEP_SCRATCH}/dep-bin"
+chmod +x "${DEP_SCRATCH}/dep-bin"
+assert_eval_true "dependency_record_binary 落盘回执并可判定归属" \
+  'dependency_record_binary demo "${DEP_SCRATCH}/dep-bin" && dependency_binary_owned demo "${DEP_SCRATCH}/dep-bin"'
+printf '#!/bin/sh\necho changed\n' > "${DEP_SCRATCH}/dep-bin"
+assert_eval_false "dependency_binary_owned 哈希漂移即不再归属" \
+  'dependency_binary_owned demo "${DEP_SCRATCH}/dep-bin"'
+assert_eval_true "dependency_remove_binary 漂移时保留文件" \
+  'dependency_remove_binary demo "${DEP_SCRATCH}/dep-bin" && [ -f "${DEP_SCRATCH}/dep-bin" ]'
+assert_eval_true "dependency_baseline_capture 把缺失包记为 absent" \
+  'dependency_baseline_capture sbm-no-such-pkg && [ "$(dependency_baseline_state sbm-no-such-pkg)" = absent ]'
+assert_eval_true "dependency_record_package 记录包与基线" \
+  'dependency_record_package sbm-no-such-pkg && grep -q $'"'"'^package\tsbm-no-such-pkg\t'"'"' "$(dependency_receipt_file)"'
+assert_eval_true "dependency_purge_packages 默认不动系统包" \
+  'DEPENDENCY_PURGE_PACKAGES=0 dependency_purge_packages'
+assert_eval_true "卸载按回执回收核心二进制" \
+  'grep -q "dependency_remove_binary core" lib/install.sh'
+assert_eval_true "卸载按回执回收 mtp" \
+  'grep -q "dependency_remove_binary mtp" lib/install.sh'
+rm -rf "${DEP_SCRATCH}" "${BASE_DIR}/dependencies.tsv" "${BASE_DIR}/dependencies.baseline"
+
+# --- 卸载前置校验 -----------------------------------------------------------
+assert_eval_true "uninstall_path_guard 接受字面量匹配路径" \
+  'uninstall_path_guard /usr/local/etc/singbox-manager /usr/local/etc/singbox-manager'
+assert_eval_false "uninstall_path_guard 拒绝路径漂移" \
+  'uninstall_path_guard /usr/local/etc/singbox-manager-x /usr/local/etc/singbox-manager'
+assert_eval_false "uninstall_path_guard 拒绝 .. 组件" \
+  'uninstall_path_guard /usr/local/../etc /usr/local/../etc'
+assert_eval_false "uninstall_path_guard 拒绝根目录" \
+  'uninstall_path_guard / /'
+assert_eval_false "uninstall_no_mounts 拒绝挂载点" \
+  'uninstall_no_mounts /proc'
+assert_eval_true "uninstall_no_mounts 接受普通目录" \
+  'uninstall_no_mounts /usr/local/etc/singbox-manager'
+assert_eval_false "uninstall_preflight 拒绝被改写的 BASE_DIR" \
+  'BASE_DIR=/tmp/singbox-manager-drift uninstall_preflight'
+
+OT_DIR="$(mktemp -d)"
+otter_generate_cert "${OT_DIR}" "www.apple.com"
+if [ -s "${OT_DIR}/server.crt" ] && [ -s "${OT_DIR}/server.key" ]; then
+  assert_eq "otter 生成 DER 证书" "ok" "ok"
+else
+  assert_eq "otter 生成 DER 证书" "ok" "missing"
+fi
+otter_write_invitation "${OT_DIR}" "1.2.3.4:24444" "www.apple.com" "token-abc" 1
+OT_LINK="$(otter_link_from_invitation "${OT_DIR}" "www.apple.com")"
+case "${OT_LINK}" in
+otter://*#www.apple.com) assert_eq "otter 链接格式" "ok" "ok" ;;
+*) assert_eq "otter 链接格式" "ok" "bad:${OT_LINK:0:16}" ;;
+esac
+case "${OT_LINK}" in
+*"=+"*) assert_eq "otter 链接使用 base64url 无填充" "ok" "bad" ;;
+*) assert_eq "otter 链接使用 base64url 无填充" "ok" "ok" ;;
+esac
+otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 0
+if grep -q 'listen_tcp = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = false' "${OT_DIR}/server.toml"; then
+  assert_eq "otter server.toml 关闭 QUIC" "ok" "ok"
+else
+  assert_eq "otter server.toml 关闭 QUIC" "ok" "bad"
+fi
+otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 1
+if grep -q 'listen_quic = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = true' "${OT_DIR}/server.toml"; then
+  assert_eq "otter server.toml 开启 QUIC" "ok" "ok"
+else
+  assert_eq "otter server.toml 开启 QUIC" "ok" "bad"
+fi
+rm -rf "${OT_DIR}"
+
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

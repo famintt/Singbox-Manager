@@ -149,6 +149,10 @@ cli_add() {
       export hypt="${port}"
       [ -n "${sni}" ] && export hy_sni="${sni}"
       ;;
+    otter|ot)
+      export otpt="${port}"
+      [ -n "${sni}" ] && export ot_sni="${sni}"
+      ;;
     socks5)
       export socks5pt="${port}"
       [ -n "${s5user}" ] && export socks5_username="${s5user}"

@@ -486,6 +486,7 @@ stop_service() {
   else
     kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}" || return 1
   fi
+  if [ "${SBM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || true; fi
   if service_is_running; then
     print_err "服务仍在运行，停止失败。"
     return 1
@@ -533,7 +534,11 @@ reload_service() {
     return 1
   fi
   stop_service || return 1
-  start_service
+  start_service || return 1
+  if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
+    print_warn "部分 otter 侧车节点未能启动，请检查 otter-<tag>.service。"
+  fi
+  return 0
 }
 
 # P3：等待一组 TCP 端口可探活（就绪自检核心，SBM_READINESS_RETRIES 次重试，

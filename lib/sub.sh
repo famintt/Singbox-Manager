@@ -406,7 +406,11 @@ sub_http_start() {
   [ -n "${pid}" ] && kill_pid_file "${pid_file}" "" >/dev/null 2>&1 || true
 
   if ! command_exists darkhttpd && command_exists apk; then
+    declare -F dependency_baseline_capture >/dev/null 2>&1 && dependency_baseline_capture darkhttpd || true
     apk add --no-cache darkhttpd >/dev/null 2>&1 || true
+    if command_exists darkhttpd && declare -F dependency_record_package >/dev/null 2>&1; then
+      dependency_record_package darkhttpd || true
+    fi
   fi
 
   if command_exists darkhttpd; then
