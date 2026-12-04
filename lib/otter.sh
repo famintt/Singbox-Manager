@@ -10,6 +10,11 @@
 # 出现在 Clash/sing-box 订阅里（订阅生成会跳过 otter 节点）。
 
 OTTER_RELEASE_BASE="${OTTER_RELEASE_BASE:-https://github.com/virgo699/otter-proxy/releases/latest/download}"
+# 自建静态二进制（musl，无 glibc 依赖）：官方 Release 只有 glibc>=2.34 构建，
+# Debian 10/11、CentOS、Alpine 等机器跑不起来。这里优先用我们的静态构建。
+OTTER_STATIC_BASE="${OTTER_STATIC_BASE:-https://github.com/famintt/Singbox-Manager/releases/download/otter-static-0.2.6}"
+OTTER_STATIC_SHA256_X86_64='a191257b64d5e602ac75cf726a11bac833803719b1bda6395f4fada76dd27c1a'
+OTTER_STATIC_SHA256_AARCH64='b037bf1339e285083155cfd34d083c90c56bc561b1e3e959ceb2d153546f5d0b'
 OTTER_DEFAULT_SNI="${OTTER_DEFAULT_SNI:-www.apple.com}"
 
 otter_root_dir() {
@@ -54,9 +59,60 @@ otter_binary_ready() {
 }
 
 # 下载并安装 otter-server（校验上游 SHA256SUMS）。已存在且可执行时跳过。
+otter_static_asset() {
+  case "$(uname -m)" in
+  x86_64 | amd64) printf '%s\n' "otter-server-linux-x86_64-musl" ;;
+  aarch64 | arm64) printf '%s\n' "otter-server-linux-aarch64-musl" ;;
+  *) return 1 ;;
+  esac
+}
+
+otter_static_sha256() {
+  case "$(uname -m)" in
+  x86_64 | amd64) printf '%s\n' "$OTTER_STATIC_SHA256_X86_64" ;;
+  aarch64 | arm64) printf '%s\n' "$OTTER_STATIC_SHA256_AARCH64" ;;
+  *) return 1 ;;
+  esac
+}
+
+otter_install_static_binary() {
+  local asset expected bin_dir bin tmp actual
+  asset="$(otter_static_asset)" || return 1
+  expected="$(otter_static_sha256)" || return 1
+  command -v curl >/dev/null 2>&1 || return 1
+  bin_dir="$(otter_bin_dir)"
+  bin="$(otter_server_bin)"
+  mkdir -p "$bin_dir" || return 1
+  tmp="$(mktemp -d 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/otter-static.$$")"
+  mkdir -p "$tmp" || return 1
+  print_info "下载 otter-server 静态构建（${asset}）..."
+  if ! curl -fsSL --connect-timeout 15 --max-time 300 -o "$tmp/$asset" "${OTTER_STATIC_BASE}/${asset}"; then
+    rm -rf "$tmp"
+    print_warn "静态构建下载失败，回退官方 Release。"
+    return 1
+  fi
+  actual="$(sha256sum "$tmp/$asset" 2>/dev/null | awk '{ print $1 }')"
+  if [ "$actual" != "$expected" ]; then
+    rm -rf "$tmp"
+    print_warn "静态构建校验失败（期望 $expected，实际 $actual），回退官方 Release。"
+    return 1
+  fi
+  if ! install -m 0755 "$tmp/$asset" "$bin"; then
+    rm -rf "$tmp"
+    print_warn "静态构建安装失败，回退官方 Release。"
+    return 1
+  fi
+  : >"${bin}.static"
+  rm -rf "$tmp"
+  print_ok "otter-server 已安装（静态）：$bin"
+}
+
 otter_install_binary() {
   local asset bin_dir bin tmp sums expected actual arch
   if otter_binary_ready; then
+    return 0
+  fi
+  if otter_install_static_binary; then
     return 0
   fi
   if ! asset="$(otter_asset_name)"; then
@@ -104,6 +160,7 @@ otter_install_binary() {
   fi
   rm -rf "$tmp"
   chmod 0755 "$bin" 2>/dev/null || true
+  rm -f "${bin}.static"
   print_ok "otter-server 已安装：$bin"
 }
 
@@ -119,7 +176,7 @@ otter_new_token() {
 # 否则 rustls 客户端报 CaUsedAsEndEntity 直接握手失败。
 # 证书与私钥都存 DER：上游用面向字节的方式读取 cert_file/key_file。
 otter_generate_cert() {
-  local dir="$1" sni="$2"
+  local dir="$1" sni="$2" cfg
   if [ -z "$sni" ]; then
     sni="$OTTER_DEFAULT_SNI"
   fi
@@ -127,16 +184,30 @@ otter_generate_cert() {
     print_err "otter 需要 openssl 生成证书。"
     return 1
   fi
-  if ! openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-    -keyout "$dir/key.pem" -out "$dir/cert.pem" \
-    -subj "/CN=${sni}" \
-    -addext "subjectAltName=DNS:${sni}" \
-    -addext "basicConstraints=critical,CA:FALSE" \
-    -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
-    -addext "extendedKeyUsage=serverAuth" >/dev/null 2>&1; then
+  # 不能直接用 `openssl req -x509 -addext ...`：Debian/Ubuntu 的 req 配置默认带
+  # x509_extensions = v3_ca，会在证书里再塞一条 basicConstraints=CA:TRUE，与我们的
+  # CA:FALSE 重复，rustls 直接拒绝（ExtensionValueInvalid）。这里用独立配置只输出一次。
+  cfg="$dir/openssl.cnf"
+  cat >"$cfg" <<EOF
+[req]
+distinguished_name = req_dn
+prompt = no
+x509_extensions = req_ext
+[req_dn]
+CN = ${sni}
+[req_ext]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = DNS:${sni}
+EOF
+  if ! openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -sha256 \
+    -keyout "$dir/key.pem" -out "$dir/cert.pem" -config "$cfg" >/dev/null 2>&1; then
+    rm -f "$cfg"
     print_err "otter 证书生成失败。"
     return 1
   fi
+  rm -f "$cfg"
   openssl x509 -in "$dir/cert.pem" -outform DER -out "$dir/server.crt" 2>/dev/null || return 1
   openssl pkcs8 -topk8 -nocrypt -in "$dir/key.pem" -outform DER -out "$dir/server.key" 2>/dev/null || return 1
   chmod 600 "$dir/server.key" "$dir/key.pem" 2>/dev/null || true
@@ -215,7 +286,7 @@ otter_start_node() {
     fi
   fi
   local compat_env="" env_line=""
-  if otter_compat_required; then
+  if [ ! -f "${bin}.static" ] && otter_compat_required; then
     if ! otter_ensure_gcompat; then
       print_err "musl 系统需要 gcompat（glibc 兼容层）才能运行 otter，自动安装失败。"
       return 1
@@ -406,18 +477,10 @@ otter_ensure_compat_lib() {
 }
 
 otter_platform_supported() {
-  local arch kind glibc
-  arch="$(uname -m)"
-  case "$arch" in
-  x86_64 | aarch64) ;;
+  case "$(uname -m)" in
+  x86_64 | amd64 | aarch64 | arm64) return 0 ;;
   *) return 1 ;;
   esac
-  kind="$(otter_libc_kind)"
-  # musl 由内置兼容库支撑（见 otter_ensure_compat_lib）
-  [ "$kind" = "musl" ] && return 0
-  glibc="$(otter_glibc_version)" || return 1
-  # glibc 需要 >= 2.34（__res_init）
-  [ "$(printf '%s\n2.34\n' "$glibc" | sort -V | head -n 1)" = "2.34" ]
 }
 
 otter_platform_reason() {
@@ -430,10 +493,10 @@ otter_platform_reason() {
   kind="$(otter_libc_kind)"
   glibc="$(otter_glibc_version 2>/dev/null)" || glibc="?"
   if [ "$kind" = "musl" ]; then
-    printf 'Otter 兼容库生成失败（musl，glibc %s）' "$glibc"
+    printf 'Otter 静态构建不可用，回退官方二进制时缺兼容库（musl，glibc %s）' "$glibc"
     return 0
   fi
-  printf 'Otter 需要 glibc >= 2.34（当前 %s）' "$glibc"
+  printf 'Otter 静态构建不可用，官方二进制需要 glibc >= 2.34（当前 %s）' "$glibc"
 }
 
 otter_prepare_node() {
