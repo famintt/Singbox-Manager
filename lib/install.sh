@@ -598,6 +598,37 @@ update_script() {
   return 0
 }
 
+# 菜单 1：先更新项目文件（有新版本时），再用新代码安装/更新组件并重渲染配置。
+# install_core 只会按“当前进程内存里的代码”渲染配置，因此代码更新后必须换进程执行。
+latest_release_tag() {
+  local refs
+  command_exists git || return 1
+  refs="$(git ls-remote --tags --refs "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" 2>/dev/null)" || return 1
+  printf '%s\n' "$refs" |
+    sed -n 's@.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$@\1@p' | sort -V | tail -n 1
+}
+
+update_all() {
+  local latest="" cli=""
+  cli="$(command -v sbm 2>/dev/null || true)"
+  [ -n "$cli" ] || cli="/usr/local/bin/sbm"
+  latest="$(latest_release_tag 2>/dev/null || true)"
+  if [ -n "$latest" ] && [ "$latest" != "v${SCRIPT_VERSION}" ]; then
+    print_info "发现项目新版本 ${latest}（当前 v${SCRIPT_VERSION}），先更新项目文件…"
+    # 子 shell 隔离：update_script 失败路径会直接退出，不应带走菜单。
+    if ( update_script "$latest" ); then
+      print_ok "项目文件已更新到 ${latest}，重新载入后继续安装组件…"
+      if ! MANAGER_CHAIN_UPDATE=1 "$cli" core; then
+        print_err "组件安装未完成；代码已是 ${latest}，请重新执行 sbm 后选择 1 继续。"
+        return 1
+      fi
+      exec "$cli"
+    fi
+    print_warn "项目文件更新失败，改用当前版本继续安装组件。"
+  fi
+  install_core
+}
+
 # ---- 卸载前置校验 ---------------------------------------------------------
 # 删除前把每个待删路径钉死到字面量预期值，并排除符号链接、非 root 属主、
 # 可写祖先与挂载点。路径被改写、单元被顶替时拒绝卸载，而不是照删。

@@ -29,6 +29,10 @@ main() {
     require_root
     auto_install "${action}"
     ;;
+  core)
+    require_root
+    install_core
+    ;;
   list)
     require_root
     init_storage

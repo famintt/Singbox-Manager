@@ -99,16 +99,15 @@ main_menu() {
   fi
   while true; do
     print_header
-    echo "1. 安装/更新核心组件"
+    echo "1. 安装/更新（代码+组件+配置）"
     echo "2. 添加节点"
     echo "3. 查看节点"
     echo "4. 删除节点"
     echo "5. 重启服务"
     echo "6. 查看状态"
-    echo "7. 更新项目文件"
-    echo "8. BBR+FQ+统一网络调优"
-    echo "9. 全局设置"
-    echo "10. 卸载"
+    echo "7. BBR+FQ+统一网络调优"
+    echo "8. 全局设置"
+    echo "9. 卸载"
     echo "0. 退出"
     echo
     choice=""
@@ -118,7 +117,7 @@ main_menu() {
     fi
     case "${choice}" in
     1)
-      install_core
+      update_all
       pause_menu
       ;;
     2)
@@ -142,16 +141,12 @@ main_menu() {
       pause_menu
       ;;
     7)
-      update_script || print_warn "更新未完成，已保留当前可用版本。"
-      pause_menu
-      ;;
-    8)
       net_tune_menu
       ;;
-    9)
+    8)
       settings_menu
       ;;
-    10)
+    9)
       if uninstall_project; then
         exit 0
       fi
@@ -174,6 +169,7 @@ print_cli_usage() {
   (无参数)   打开交互式主菜单
   menu       强制打开交互式主菜单（等价无参数）
   rep        覆盖式一键安装：备份后清空已有节点，按环境变量重建并启动
+  core       仅安装/更新内核与 cloudflared 并重渲染配置（不更新管理器代码）
   ins        追加式一键安装：备份后保留已有节点，按环境变量追加节点并启动
   list       查看节点与分享链接
   add         按参数添加单个节点（sbm add --help）

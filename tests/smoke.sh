@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.10" "v2.1.10" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.10" "v2.1.11" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
@@ -1246,6 +1246,13 @@ assert_eval_true "otter systemd 单元限定可写目录" 'grep -q "^ReadWritePa
 assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
 assert_eval_true "卸载先转存依赖回执再删目录" '[ "$(grep -n "dep_receipt_tmp=" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n "rm -rf \"\${BASE_DIR}\" \"\${LIB_DIR}\"" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" ]'
 assert_eval_true "依赖回执路径可被环境变量覆盖" 'grep -q "SBM_DEPENDENCY_RECEIPT_FILE" "${ROOT_DIR}/lib/dependency.sh"'
+
+# --- 菜单 1 与 7 合并（v2.1.11）---
+assert_eval_true "菜单合并为安装/更新（代码+组件+配置）" 'grep -q "1. 安装/更新（代码+组件+配置）" "${ROOT_DIR}/lib/menu.sh"'
+assert_eval_false "菜单不再有独立的更新项目文件" 'grep -q "更新项目文件" "${ROOT_DIR}/lib/menu.sh"'
+assert_eval_true "update_all 先更新代码再装组件" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "MANAGER_CHAIN_UPDATE"'
+assert_eval_true "CLI 提供 core 动作" 'grep -q "^  core)" "${ROOT_DIR}/lib/cli.sh"'
+assert_eval_true "菜单 1 调用 update_all" 'sed -n "/case \"\${choice}\" in/,/esac/p" "${ROOT_DIR}/lib/menu.sh" | grep -A1 "^    1)" | grep -q update_all'
 
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
