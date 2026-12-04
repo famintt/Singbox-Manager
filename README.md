@@ -4,6 +4,10 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
+## v2.1.8 cloudflared 固定版本更新到 2026.12.0
+
+`cloudflared` 的固定版本从 `2026.8.3` 提升到 `2026.12.0`（四个架构 SHA256 全部重算）。同时新增 `scripts/update-cloudflared-pin.sh`，把"每月检查并更新固定版本"变成一条命令；`--check` 模式可用于每月巡检，落后时返回非零。
+
 ## v2.1.4 安装器兼容 BusyBox flock
 
 BusyBox 的 `flock`（Alpine 等精简系统默认）不支持 `-w 30`，安装器在 `v2.1.3` 及以前会直接报 `无法获取安装事务锁。` 并退出。现在先尝试 `flock -w 30`，失败则退回 `flock -n` 每秒重试，最多等 30 秒；两个实现都会在超时后给出同样的错误。其余逻辑不变。
@@ -314,6 +318,28 @@ tests/smoke.sh               冒烟测试
 - **BUG 系列**：`ufw` 用 `Status: active` 判定（不再看退出码）；裸 iptables 同步 `ip6tables` 并只在该后端持久化；watchdog 加载 `upstream.env`、去掉 `eval`、假死时先杀旧进程再拉起；`--port/--proto` 缺值报 2 且端口限 1-65535；公网 IP 探测排除内网/TEST-NET 并压缩 IPv6；DoH 地址解析 path 与端口；证书通配符只匹配一级标签且大小写无关；`clash api` 只读路径不再写 `settings.json`；`tune` 补 `net.core.{r,w}mem_max` 并按实际值打印；卸载不再 `pkill -x darkhttpd`（只清本实例）。
 - **SUPPLY-01**：`install.sh.sha256` 由构建脚本生成，`scripts/check-version.sh` 校验其与 `install.sh` 一致。
 - **仍未覆盖**：`lib/render.sh`、`lib/node-auto.sh` 尚未拆到 ≤600 行；sub-worker 侧的三类角色权限拆分属另一个仓库（`famintt/sub-worker`）；白名单恢复依赖 watchdog 周期，不是零暴露；重启瞬间仍可能丢失 INPUT 跳转。
+
+## cloudflared 版本锁定与月度更新
+
+`cloudflared` 是 Argo 节点的隧道客户端，**版本固定、摘要固定**，不在安装时查询在线 API：
+
+- 版本与四个架构的 SHA256 写在 `metadata/upstream.env`（`CLOUDFLARED_VERSION` / `CLOUDFLARED_SHA256`）
+- 官方 Release 不提供校验文件，因此摘要由本仓库首次下载时计算并固定；换版本必须同时换摘要
+- 运行时只下载、校验、原子替换，不做"跟随最新"
+
+### 月度更新要求
+
+**每月至少检查一次**（建议每月 1 日，或每次发版前）：
+
+```bash
+bash scripts/update-cloudflared-pin.sh --check   # 落后返回 1
+bash scripts/update-cloudflared-pin.sh           # 解析官方最新 tag 并更新版本与四个摘要
+bash tests/smoke.sh                              # 必须通过
+```
+
+脚本通过 `git ls-remote` 解析版本（不调用 GitHub REST/GraphQL），资产走 `releases/download` 直链，下载后本地计算 SHA256 写回 `metadata/upstream.env`。更新后必须提升补丁版本并重新构建发布，未发版的 pin 变更不要只留在本地。
+
+版本落后不会立刻出问题，但长期不更新会累积风险：Cloudflare 边缘会淘汰过老的隧道客户端，且官方偶有行为回归。锁定 + 每月更新的组合才是可控的。
 
 ## 发布流程
 

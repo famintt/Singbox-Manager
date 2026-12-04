@@ -65,19 +65,42 @@ wait_for_trycloudflare_domain() {
   return 1
 }
 
+# fake-IP DNS（Clash/v2rayN 的 TUN 常用 198.18.0.0/15）会对任意域名作答，
+# 这类地址不能证明域名真实存在，否则无效 Argo 域名会被误判为"已发布"。
+argo_addr_is_fake_ip() {
+  case "$1" in
+  198.18.*|198.19.*) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+# 本机解析出至少一个非 fake-IP 地址时才算真实命中。
+argo_local_resolution_real() {
+  local domain="$1" addr
+  if command_exists getent; then
+    while read -r addr _; do
+      [ -n "${addr}" ] || continue
+      argo_addr_is_fake_ip "${addr}" || return 0
+    done < <(getent ahosts "${domain}" 2>/dev/null)
+    return 1
+  fi
+  if command_exists host; then
+    while read -r addr; do
+      [ -n "${addr}" ] || continue
+      argo_addr_is_fake_ip "${addr}" || return 0
+    done < <(host "${domain}" 2>/dev/null | awk '/has (IPv4|IPv6) address/{print $NF}')
+    return 1
+  fi
+  return 1
+}
+
 argo_domain_resolvable() {
   local domain="$1"
   [ -n "${domain}" ] || return 1
 
-  # 快路径：本机解析成功即可确认（getent/host 退出码可靠）
-  if command_exists getent; then
-    if getent ahosts "${domain}" >/dev/null 2>&1; then
-      return 0
-    fi
-  elif command_exists host; then
-    if host "${domain}" >/dev/null 2>&1; then
-      return 0
-    fi
+  # 快路径：本机确认真实解析即返回；fake-IP 应答不算（继续走 DoH 核验）。
+  if argo_local_resolution_real "${domain}"; then
+    return 0
   fi
 
   # 本地解析不可用或未命中：查公共 DoH 记录（1.1.1.1 / dns.google 双源，绕开本机负缓存）。

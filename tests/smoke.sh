@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.7" "v2.1.7" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.8" "v2.1.8" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
@@ -1215,6 +1215,17 @@ else
   assert_eq "otter server.toml 开启 QUIC" "ok" "bad"
 fi
 rm -rf "${OT_DIR}"
+
+# --- cloudflared 固定版本与月度更新机制 ---
+UPSTREAM_ENV="${ROOT_DIR}/metadata/upstream.env"
+assert_eval_true "cloudflared pin 解析出版本" 'grep -qE "^CLOUDFLARED_VERSION=.*2026\.12\.0" "${UPSTREAM_ENV}"'
+assert_eval_true "cloudflared fallback 同版本" 'grep -qE "^CLOUDFLARED_FALLBACK_VERSION=\"2026\.12\.0\"" "${UPSTREAM_ENV}"'
+assert_eq "cloudflared 固定四架构摘要" "4" "$(sed -n '/declare -A CLOUDFLARED_SHA256=(/,/^)/p' "${UPSTREAM_ENV}" | grep -cE '\[(amd64|arm64|armv7|armv6)\]="[0-9a-f]{64}"')"
+assert_eval_false "cloudflared 摘要未污染 sing-box 块" 'sed -n "/declare -A SINGBOX_SHA256=(/,/^)/p" "${UPSTREAM_ENV}" | grep -q 55a73f40'
+assert_eval_true "月度更新脚本存在且可执行" '[ -x "${ROOT_DIR}/scripts/update-cloudflared-pin.sh" ]'
+assert_eval_true "月度更新脚本支持 --check" 'grep -q -- "--check" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
+assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.github\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
+assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
