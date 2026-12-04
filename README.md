@@ -327,15 +327,20 @@ tests/smoke.sh               冒烟测试
 - **SUPPLY-01**：`install.sh.sha256` 由构建脚本生成，`scripts/check-version.sh` 校验其与 `install.sh` 一致。
 - **仍未覆盖**：`lib/render.sh`、`lib/node-auto.sh` 尚未拆到 ≤600 行；sub-worker 侧的三类角色权限拆分属另一个仓库（`famintt/sub-worker`）；白名单恢复依赖 watchdog 周期，不是零暴露；重启瞬间仍可能丢失 INPUT 跳转。
 
-## cloudflared 版本锁定与月度更新
+## cloudflared 版本策略（默认跟随最新版）
 
-`cloudflared` 是 Argo 节点的隧道客户端，**版本固定、摘要固定**，不在安装时查询在线 API：
+`cloudflared` 是 Argo 节点的隧道客户端。默认**跟随官方最新版**，同时始终校验摘要：
 
-- 版本与四个架构的 SHA256 写在 `metadata/upstream.env`（`CLOUDFLARED_VERSION` / `CLOUDFLARED_SHA256`）
-- 官方 Release 不提供校验文件，因此摘要由本仓库首次下载时计算并固定；换版本必须同时换摘要
-- 运行时只下载、校验、原子替换，不做"跟随最新"
+- `CLOUDFLARED_CHANNEL=latest`（默认）：安装前用 `git ls-remote` 解析官方最新 tag
+  - 与内置固定版相同 → 使用 `metadata/upstream.env` 里的固定摘要
+  - 是已知新版本 → 使用本地 pin 缓存 `/usr/local/etc/singbox-manager/cloudflared-pin.env` 中记录的摘要
+  - 首次见到的新版本 → 下载后计算 SHA256、写入缓存并告警，之后该版本再安装就强制校验
+  - 无法解析最新版（无 git / 网络不通）→ 回退内置固定版本，安装不中断
+- `CLOUDFLARED_CHANNEL=pin`：严格固定 `CLOUDFLARED_VERSION`，完全不联网查询
 
-### 月度更新要求
+官方 Release 不提供校验文件（`checksums.txt` 返回 404），摘要只能由我们首次下载时计算并记住。因此 `latest` 模式的**首次**安装存在一个 TOFU 窗口；要求可复现、零窗口时用 `pin`。
+
+### 月度检查要求
 
 **每月至少检查一次**（建议每月 1 日，或每次发版前）：
 
@@ -345,9 +350,7 @@ bash scripts/update-cloudflared-pin.sh           # 解析官方最新 tag 并更
 bash tests/smoke.sh                              # 必须通过
 ```
 
-脚本通过 `git ls-remote` 解析版本（不调用 GitHub REST/GraphQL），资产走 `releases/download` 直链，下载后本地计算 SHA256 写回 `metadata/upstream.env`。更新后必须提升补丁版本并重新构建发布，未发版的 pin 变更不要只留在本地。
-
-版本落后不会立刻出问题，但长期不更新会累积风险：Cloudflare 边缘会淘汰过老的隧道客户端，且官方偶有行为回归。锁定 + 每月更新的组合才是可控的。
+脚本通过 `git ls-remote` 解析版本（不调用 GitHub REST/GraphQL），资产走 `releases/download` 直链，下载后本地计算 SHA256 写回 `metadata/upstream.env`。内置固定版本是 `latest` 模式解析失败时的兜底，也是 `pin` 模式的目标版本，所以它仍要保持每月更新。
 
 ## 发布流程
 

@@ -479,17 +479,53 @@ install_cloudflared_candidate() {
   print_ok "cloudflared 已安装到 $CLOUDFLARED_BIN（$version，SHA256）"
 }
 
-install_cloudflared_bin() {
-  local arch asset version expected
-  arch="$(detect_arch)" || return 1
-  asset="${CLOUDFLARED_ASSET[$arch]:-}"
+# 输出 "<version> <digest|空> <pin|latest|tofu>"。
+# 网络失败、无缓存摘要时都给出确定的回退路径，绝不裸装未校验二进制。
+cloudflared_resolve_target() {
+  local arch="$1" asset="$2" version expected latest cached
   version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
   expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
-  if [ -z "$expected" ] && [ "$version" = "${CLOUDFLARED_FALLBACK_VERSION:-}" ]; then
-    expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  if [ "${CLOUDFLARED_CHANNEL:-pin}" != "latest" ]; then
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
   fi
-  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] && [ -n "$asset" ] || return 1
-  install_cloudflared_candidate "$version" "$expected" sha256 "$asset"
+  latest="$(cloudflared_latest_tag 2>/dev/null || true)"
+  if [ -z "$latest" ]; then
+    print_warn "无法获取 cloudflared 最新版本（网络或 git 不可用），使用固定版本 ${version}。"
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
+  fi
+  if [ "$latest" = "$version" ]; then
+    printf '%s %s pin\n' "$version" "$expected"
+    return 0
+  fi
+  cached="$(cloudflared_cached_digest "$latest" "$arch" 2>/dev/null || true)"
+  if [ -n "$cached" ]; then
+    printf '%s %s latest\n' "$latest" "$cached"
+    return 0
+  fi
+  printf '%s %s tofu\n' "$latest" ""
+}
+
+install_cloudflared_bin() {
+  local arch asset version expected mode
+  arch="$(detect_arch)" || return 1
+  asset="${CLOUDFLARED_ASSET[$arch]:-}"
+  [ -n "$asset" ] || return 1
+  read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
+  case "$mode" in
+    latest)
+      print_info "cloudflared 跟随最新版：${version}（摘要取自本地 pin 缓存）"
+      ;;
+    tofu)
+      print_warn "cloudflared 新版本 ${version} 首次出现：官方不提供校验文件，安装后记录其 SHA256，后续安装强制校验。"
+      ;;
+    *)
+      ;;
+  esac
+  install_cloudflared_candidate "$version" "$expected" "$mode" "$asset"
 }
 
 install_core_apply() {

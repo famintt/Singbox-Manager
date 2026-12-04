@@ -47,8 +47,8 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.1.9"
-PACKAGE_NAME="singbox-manager-v2.1.9.tar.gz"
+PROJECT_VERSION="v2.1.10"
+PACKAGE_NAME="singbox-manager-v2.1.10.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
 PACKAGE_SHA256="4dbcf1f0347eefbd898164f4ef735547d35e95ba896c3469f2934c4843a9b239"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"

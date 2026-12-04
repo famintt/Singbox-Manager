@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.9" "v2.1.9" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.10" "v2.1.10" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
@@ -1225,6 +1225,15 @@ assert_eval_false "cloudflared 摘要未污染 sing-box 块" 'sed -n "/declare -
 assert_eval_true "月度更新脚本存在且可执行" '[ -x "${ROOT_DIR}/scripts/update-cloudflared-pin.sh" ]'
 assert_eval_true "月度更新脚本支持 --check" 'grep -q -- "--check" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
 assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.github\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
+
+# --- cloudflared 跟随最新版通道 ---
+assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${UPSTREAM_ENV}"'
+assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
+assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
+assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; [ "$out" = "2099.1.1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa latest" ]'
+assert_eval_true "latest 新版本走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; [ "$out" = "2099.2.2  tofu" ]'
+assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; case "$out" in *" pin") true ;; *) false ;; esac'
+assert_eval_true "latest 查询失败回退固定版本" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; case "$out" in *" pin") true ;; *) false ;; esac'
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 
 # --- 2026-12-04 审计整改断言 ---
