@@ -58,7 +58,8 @@ otter_binary_ready() {
   [ -x "$bin" ]
 }
 
-# 下载并安装 otter-server（校验上游 SHA256SUMS）。已存在且可执行时跳过。
+# 下载并安装 otter-server：优先使用带固定摘要的静态构建；
+# 静态构建不可用时按失败关闭策略中止（官方构建仅在显式提供摘要时可用）。
 otter_static_asset() {
   case "$(uname -m)" in
   x86_64 | amd64) printf '%s\n' "otter-server-linux-x86_64-musl" ;;
@@ -115,6 +116,18 @@ otter_install_binary() {
   if otter_install_static_binary; then
     return 0
   fi
+  # 失败关闭：静态构建不可用或校验失败时，绝不回退到未固定摘要的官方 latest。
+  if [ "${OTTER_ALLOW_UPSTREAM:-0}" != "1" ]; then
+    print_err "otter-server 静态构建不可用或校验失败，已按失败关闭策略中止（不回退官方 latest）。"
+    print_info "确需上游官方构建：OTTER_ALLOW_UPSTREAM=1 OTTER_UPSTREAM_SHA256=<64位摘要> 重试。"
+    return 1
+  fi
+  expected="${OTTER_UPSTREAM_SHA256:-}"
+  if ! printf '%s' "$expected" | grep -qE '^[a-fA-F0-9]{64}$'; then
+    print_err "OTTER_ALLOW_UPSTREAM=1 时必须提供 OTTER_UPSTREAM_SHA256（64 位十六进制摘要）。"
+    return 1
+  fi
+  expected="${expected,,}"
   if ! asset="$(otter_asset_name)"; then
     print_err "otter 不支持当前架构：$(uname -m 2>/dev/null)"
     return 1
@@ -129,33 +142,40 @@ otter_install_binary() {
   tmp="$(mktemp -d 2>/dev/null || printf '%s' "${TMPDIR:-/tmp}/otter.$$")"
   mkdir -p "$tmp" || return 1
 
-  print_info "下载 otter-server（${asset}）..."
+  print_info "下载 otter-server（${asset}，官方构建，摘要已显式固定）..."
   if ! curl -fsSL --connect-timeout 15 --max-time 300 \
     -o "$tmp/$asset" "${OTTER_RELEASE_BASE}/${asset}"; then
     rm -rf "$tmp"
     print_err "otter-server 下载失败：${OTTER_RELEASE_BASE}/${asset}"
     return 1
   fi
-  if curl -fsSL --connect-timeout 15 --max-time 60 -o "$tmp/SHA256SUMS" \
-    "${OTTER_RELEASE_BASE}/SHA256SUMS" 2>/dev/null; then
-    expected="$(awk -v a="$asset" '$2 == a { print $1 }' "$tmp/SHA256SUMS" 2>/dev/null | head -1)"
-    if [ -n "$expected" ]; then
-      actual="$(sha256sum "$tmp/$asset" 2>/dev/null | awk '{ print $1 }')"
-      if [ "$expected" != "$actual" ]; then
-        rm -rf "$tmp"
-        print_err "otter-server 校验失败：期望 $expected，实际 $actual"
-        return 1
-      fi
-    fi
+  actual="$(sha256sum "$tmp/$asset" 2>/dev/null | awk '{ print $1 }')"
+  if [ "$actual" != "$expected" ]; then
+    rm -rf "$tmp"
+    print_err "otter-server 校验失败：期望 $expected，实际 ${actual:-<空>}"
+    return 1
   fi
   if ! tar -xzf "$tmp/$asset" -C "$tmp" 2>/dev/null; then
     rm -rf "$tmp"
     print_err "otter-server 解包失败。"
     return 1
   fi
-  if ! install -m 0755 "$tmp/otter-proxy-linux-"*/otter-server "$bin" 2>/dev/null; then
+  if ! install -m 0755 "$tmp/otter-proxy-linux-"*/otter-server "${bin}.candidate" 2>/dev/null; then
     rm -rf "$tmp"
     print_err "otter-server 安装失败。"
+    return 1
+  fi
+  # 候选文件先校验可执行，再原子替换，避免半截二进制覆盖可用版本。
+  if ! "${bin}.candidate" --help >/dev/null 2>&1 && ! "${bin}.candidate" --version >/dev/null 2>&1; then
+    rm -f "${bin}.candidate"
+    rm -rf "$tmp"
+    print_err "otter-server 候选不可执行，已放弃替换。"
+    return 1
+  fi
+  if ! mv -f "${bin}.candidate" "$bin"; then
+    rm -f "${bin}.candidate"
+    rm -rf "$tmp"
+    print_err "otter-server 替换失败。"
     return 1
   fi
   rm -rf "$tmp"
@@ -308,6 +328,18 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=${dir}
 WorkingDirectory=${dir}
 ${env_line}ExecStart=${bin} run --config ${dir}/server.toml
 Restart=on-failure

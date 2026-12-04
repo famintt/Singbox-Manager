@@ -693,11 +693,23 @@ uninstall_project() {
   # BUG-06：锁文件放在数据目录内，删目录前必须先释放锁，否则退出时
   # release_lock 会对着已删除的 fd 操作（fd 指向已删除 inode，锁状态不可回收）。
   local lock_path="${LOCK_FILE}"
+  # 回执存在 BASE_DIR 内：先转存到临时文件，再删目录，否则删除后"无回执"
+  # 会被当成旧版安装而盲删管理员替换过的同名二进制。
+  local dep_receipt_tmp="" dep_baseline_tmp=""
+  if [ -s "$(dependency_receipt_file)" ]; then
+    dep_receipt_tmp="$(mktemp)" && cp -f "$(dependency_receipt_file)" "$dep_receipt_tmp" || dep_receipt_tmp=""
+  fi
+  if [ -s "$(dependency_baseline_file)" ]; then
+    dep_baseline_tmp="$(mktemp)" && cp -f "$(dependency_baseline_file)" "$dep_baseline_tmp" || dep_baseline_tmp=""
+  fi
   release_lock
   rm -rf "${BASE_DIR}" "${LIB_DIR}" "${INSTALL_BIN}"
+  [ -z "$dep_receipt_tmp" ] || export SBM_DEPENDENCY_RECEIPT_FILE="$dep_receipt_tmp"
+  [ -z "$dep_baseline_tmp" ] || export SBM_DEPENDENCY_BASELINE_FILE="$dep_baseline_tmp"
   dependency_remove_binary core "${SINGBOX_BIN}"
   dependency_remove_binary mtp "${MTP_BIN_PATH:-/usr/local/bin/mtp}"
   dependency_purge_packages
+  rm -f "${dep_receipt_tmp:-/nonexistent}" "${dep_baseline_tmp:-/nonexistent}" 2>/dev/null || true
   rm -f "${lock_path}" 2>/dev/null || true
   print_info "保留 cloudflared（可能被其他项目共用）。"
   release_lock

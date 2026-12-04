@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.8" "v2.1.8" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 稳定版 2.1.9" "v2.1.9" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'
@@ -1226,6 +1226,17 @@ assert_eval_true "月度更新脚本存在且可执行" '[ -x "${ROOT_DIR}/scrip
 assert_eval_true "月度更新脚本支持 --check" 'grep -q -- "--check" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
 assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.github\.com" "${ROOT_DIR}/scripts/update-cloudflared-pin.sh"'
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
+
+# --- 2026-12-04 审计整改断言 ---
+assert_eval_true "otter 下载失败关闭（不再回退官方 latest）" 'grep -q "OTTER_ALLOW_UPSTREAM" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter 官方构建必须显式摘要" 'grep -q "OTTER_UPSTREAM_SHA256" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_false "otter 官方分支不再依赖 SHA256SUMS" 'grep -q "SHA256SUMS" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=yes" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter systemd 单元限定可写目录" 'grep -q "^ReadWritePaths=\${dir}" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
+assert_eval_true "卸载先转存依赖回执再删目录" '[ "$(grep -n "dep_receipt_tmp=" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n "rm -rf \"\${BASE_DIR}\" \"\${LIB_DIR}\"" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" ]'
+assert_eval_true "依赖回执路径可被环境变量覆盖" 'grep -q "SBM_DEPENDENCY_RECEIPT_FILE" "${ROOT_DIR}/lib/dependency.sh"'
 
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then

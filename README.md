@@ -26,6 +26,14 @@ v2.1.2 的标签与发布包内含 `VERSION=v2.1.2`，但仓库中的 `VERSION`�
 - 新快照必须含文件清单及 SHA256，并校验证书/私钥配对。旧版无清单快照及引用托管证书目录以外文件的节点会被拒绝恢复/快照，需先迁移并生成新快照。系统包、swap、cron 与服务 enable 状态不属于文件快照；恢复临时 Argo 隧道时公网域名可能重新分配。
 - 共享 Sub-Store 写入默认拒绝，只有显式 `sub_shared_write=best-effort` 才允许，且仍存在跨机器并发丢更新风险。新机器采用独立持久身份；已有显式别名保留，经本地成功记录严格核验的旧缓存可恢复原别名。缓存冲突、后端或凭据不符、opaque URL 等证据不足时保留原 URL 并拒绝自动切换，需显式设置 `sub_machine`。
 
+## v2.1.9 审计整改（2026-12-04）
+
+- Otter 下载改为失败关闭：静态构建带固定摘要，不可用时不再回退未校验的官方 latest（官方构建需 `OTTER_ALLOW_UPSTREAM=1` + `OTTER_UPSTREAM_SHA256`）
+- Otter 候选二进制先验证可执行再原子替换，避免半截文件覆盖可用版本
+- Otter systemd 单元加 `NoNewPrivileges`/`PrivateTmp`/`ProtectSystem=strict`/`ReadWritePaths` 等收紧边界
+- `start_service` 与 `stop_service` 对称同步 Otter 侧车
+- 卸载先把依赖回执转存到临时文件再删 BASE_DIR，避免“无回执”导致误删被替换的二进制
+
 ## 快速安装
 
 ```bash

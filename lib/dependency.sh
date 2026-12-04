@@ -10,8 +10,9 @@
 #   我们带来的，才允许在 DEPENDENCY_PURGE_PACKAGES=1 时移除，默认不动系统包；
 # - 回执缺失（旧版本安装）时不改变原有行为，仍按字面量路径清理自有文件。
 
-dependency_receipt_file() { printf '%s/dependencies.tsv' "${BASE_DIR}"; }
-dependency_baseline_file() { printf '%s/dependencies.baseline' "${BASE_DIR}"; }
+# 卸载时 BASE_DIR 会先被删除，回执必须能在删除前转存到临时路径。
+dependency_receipt_file() { printf '%s' "${SBM_DEPENDENCY_RECEIPT_FILE:-${BASE_DIR}/dependencies.tsv}"; }
+dependency_baseline_file() { printf '%s' "${SBM_DEPENDENCY_BASELINE_FILE:-${BASE_DIR}/dependencies.baseline}"; }
 
 dependency_pm() {
   local pm

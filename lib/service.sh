@@ -535,9 +535,6 @@ reload_service() {
   fi
   stop_service || return 1
   start_service || return 1
-  if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
-    print_warn "部分 otter 侧车节点未能启动，请检查 otter-<tag>.service。"
-  fi
   return 0
 }
 
@@ -639,6 +636,11 @@ start_service() {
     return 1
   fi
   print_ok "服务状态：$(service_state)"
+  # 启停对称：stop_service 会停掉 otter 侧车，启动成功但未同步会让 otter 节点
+  # 在主服务"启动成功"后仍处于停止状态（安装/更新/恢复路径都会踩到）。
+  if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
+    print_warn "部分 otter 侧车节点未能启动，请检查 otter-<tag>.service。"
+  fi
 }
 
 ensure_singbox_ready() {
