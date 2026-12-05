@@ -109,7 +109,7 @@ otter_install_static_binary() {
 }
 
 otter_install_binary() {
-  local asset bin_dir bin tmp sums expected actual arch
+  local asset bin_dir bin tmp expected actual
   if otter_binary_ready; then
     return 0
   fi
@@ -237,15 +237,30 @@ EOF
 
 otter_write_invitation() {
   local dir="$1" advertise="$2" sni="$3" token="$4" quic="$5"
-  local cert_b64 quic_json
+  local cert_b64 quic_json tmp
   cert_b64="$(base64 -w0 <"$dir/server.crt" 2>/dev/null || base64 <"$dir/server.crt" | tr -d '\n')" || return 1
   quic_json="true"
   if [ "$quic" = "0" ]; then
     quic_json="false"
   fi
-  printf '{"server":"%s","server_name":"%s","token":"%s","certificate":"%s","enable_quic":%s}\n' \
-    "$advertise" "$sni" "$token" "$cert_b64" "$quic_json" >"$dir/invitation.json" || return 1
-  chmod 600 "$dir/invitation.json" 2>/dev/null || true
+  tmp="$(mktemp "$dir/invitation.json.XXXXXX")" || return 1
+  if command -v jq >/dev/null 2>&1; then
+    if ! jq -nc \
+      --arg server "$advertise" \
+      --arg server_name "$sni" \
+      --arg token "$token" \
+      --arg certificate "$cert_b64" \
+      --argjson enable_quic "$quic_json" \
+      '{server:$server,server_name:$server_name,token:$token,certificate:$certificate,enable_quic:$enable_quic}' >"$tmp"; then
+      rm -f "$tmp"
+      return 1
+    fi
+  else
+    printf '{"server":"%s","server_name":"%s","token":"%s","certificate":"%s","enable_quic":%s}\n' \
+      "$advertise" "$sni" "$token" "$cert_b64" "$quic_json" >"$tmp" || { rm -f "$tmp"; return 1; }
+  fi
+  chmod 600 "$tmp" 2>/dev/null || true
+  mv -f "$tmp" "$dir/invitation.json" || { rm -f "$tmp"; return 1; }
   return 0
 }
 
@@ -319,8 +334,10 @@ otter_start_node() {
 "
   fi
   if systemd_available; then
+    local tmp_unit
     unit="$(otter_service_unit "$tag")"
-    cat >"$unit" <<EOF
+    tmp_unit="$(mktemp "${unit}.tmp.XXXXXX")" || return 1
+    cat >"$tmp_unit" <<EOF
 [Unit]
 Description=Otter Proxy Server (${tag})
 After=network-online.target
@@ -349,6 +366,8 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
+    chmod 644 "$tmp_unit" 2>/dev/null || true
+    mv -f "$tmp_unit" "$unit" || { rm -f "$tmp_unit"; return 1; }
     systemctl daemon-reload >/dev/null 2>&1 || true
     if systemctl enable --now "otter-${tag}.service" >/dev/null 2>&1; then
       return 0
@@ -357,12 +376,16 @@ EOF
     return 1
   fi
   pidfile="$(otter_node_file "$tag" pid)"
+  local -a compat_argv=()
+  if [ -n "$compat_env" ]; then
+    compat_argv=(env "$compat_env")
+  fi
   # setsid 彻底脱离当前会话，避免通过 SSH/管道调用时子进程抓住调用方 fd 导致卡住。
   if command -v setsid >/dev/null 2>&1; then
-    (cd "$dir" && setsid ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
+    (cd "$dir" && setsid "${compat_argv[@]}" "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
       printf '%s\n' "$!" >"$pidfile")
   else
-    (cd "$dir" && nohup ${compat_env:+env "$compat_env"} "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
+    (cd "$dir" && nohup "${compat_argv[@]}" "$bin" run --config "$dir/server.toml" >"${dir}/server.log" 2>&1 </dev/null &
       printf '%s\n' "$!" >"$pidfile")
   fi
   sleep 1

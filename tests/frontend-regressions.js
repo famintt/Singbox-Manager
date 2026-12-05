@@ -100,7 +100,7 @@ function loadPage() {
   const end = source.lastIndexOf('})();');
   assert.ok(end > 0, 'must locate page closure to expose actual functions');
   const instrumented = source.slice(0, end) +
-    'globalThis.frontend = { val, qv, buildSbm, syncArgo, syncWs, regen };\n' + source.slice(end);
+    'globalThis.frontend = { val, qv, buildSbm, syncArgo, syncWs, regen, parseBashAssignments, applyCommandText, validateForm };\n' + source.slice(end);
   new vm.Script(instrumented, { filename: htmlPath }).runInContext(context);
   const get = id => { assert.ok(ids.has(id), `fixture missing ${id}`); return ids.get(id); };
   return {
@@ -291,4 +291,53 @@ test('machine name and shell special characters round-trip through a local stub'
   assert.ok(install.includes('releases/latest/download/install.sh'));
   assert.ok(install.includes('curl -fsSL'));
   runBash(install + '\n', true); // Parse only: never fetch or execute install.sh.
+});
+
+test('scenario presets populate expected protocol fields without breaking command generation', async () => {
+  const page = loadPage();
+  await page.get('preset-minimal').emit('click');
+  assert.equal(page.get('vlrt').value, '2083');
+  assert.equal(page.get('hypt').value, '11443');
+  assert.match(page.command(), /vlrt=2083/);
+  assert.match(page.command(), /hypt=11443/);
+  await page.get('preset-argo').emit('click');
+  assert.equal(page.get('vlrt').value, '');
+  assert.equal(page.get('argo').value, 'vlpt');
+  assert.match(page.command(), /argo='vlpt'/);
+});
+
+test('command backfill parses saved shell assignments back into the form', () => {
+  const page = loadPage();
+  const parsed = page.api.parseBashAssignments("vlrt=2083 hypt=11443 name='HK O'\\''Reilly' sbm ins");
+  assert.equal(parsed.vlrt, '2083');
+  assert.equal(parsed.hypt, '11443');
+  assert.equal(parsed.name, "HK O'Reilly");
+  const count = page.api.applyCommandText("vlrt=2083 hypt=11443 name='HK-Node' argo='vlpt' agn='a.example' agk='tok123' sbm ins");
+  assert.ok(count >= 6);
+  assert.equal(page.get('vlrt').value, '2083');
+  assert.equal(page.get('name').value, 'HK-Node');
+  assert.equal(page.get('argo-tunnel-mode').value, 'fixed');
+  assert.equal(page.get('agn').value, 'a.example');
+  assert.equal(page.get('cmd-form').value, 'sbm');
+  assert.equal(page.get('sbm-tail').value, 'ins');
+});
+
+test('duplicate active ports surface an inline validation warning', () => {
+  const page = loadPage();
+  page.set('vlrt', '2083');
+  page.set('hypt', '2083');
+  page.api.validateForm();
+  assert.match(page.get('port-validation').textContent, /冲突/);
+  assert.equal(page.get('port-validation').style.display, '');
+  page.set('hypt', '11443');
+  page.api.validateForm();
+  assert.equal(page.get('port-validation').style.display, 'none');
+});
+
+test('worker build template enforces hardened security headers and HEAD handling', () => {
+  const buildPy = fs.readFileSync(path.resolve(__dirname, '../interface/build.py'), 'utf8');
+  assert.ok(buildPy.includes("'permissions-policy'"));
+  assert.ok(buildPy.includes("'cross-origin-opener-policy'"));
+  assert.ok(buildPy.includes("request.method === 'HEAD'"));
+  assert.ok(buildPy.includes('405'));
 });

@@ -29,6 +29,9 @@ const SECURITY_HEADERS = {
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
+  'permissions-policy': 'camera=(), microphone=(), geolocation=(), interest-cohort=()',
+  'cross-origin-opener-policy': 'same-origin',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains',
 };
 
 export default {
@@ -36,6 +39,18 @@ export default {
     const url = new URL(request.url);
     if (url.pathname !== '/') {
       return new Response('Not Found', { status: 404, headers: SECURITY_HEADERS });
+    }
+    if (request.method === 'HEAD') {
+      return new Response(null, {
+        status: 200,
+        headers: { ...SECURITY_HEADERS, 'content-type': 'text/html; charset=utf-8' },
+      });
+    }
+    if (request.method !== 'GET') {
+      return new Response('Method Not Allowed', {
+        status: 405,
+        headers: { ...SECURITY_HEADERS, allow: 'GET, HEAD' },
+      });
     }
     return new Response(HTML, { headers: SECURITY_HEADERS });
   },

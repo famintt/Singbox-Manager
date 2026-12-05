@@ -72,7 +72,7 @@ systemd_available() { return 1; }
 openrc_available() { return 1; }
 
 # --- v1.9.7 订阅上报变化检测 ---
-assert_eq "VERSION 稳定版 2.1.10" "v2.1.11" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
+assert_eq "VERSION 与 SCRIPT_VERSION 一致" "v${SCRIPT_VERSION}" "$(tr -d "\r\n" < "${ROOT_DIR}/VERSION")"
 assert_eval_true "安装器兼容 BusyBox flock（无 -w）" 'grep -q "flock -n \"\$INSTALL_LOCK_FD\"" "${ROOT_DIR}/install.sh"'
 assert_eval_true "UI 使用 VLESS+Vision+Reality 标签" 'grep -q "VLESS+Vision+Reality" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI 使用 Snell 标签" 'grep -q "Snell" "${ROOT_DIR}/interface/index.html"'

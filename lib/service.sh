@@ -178,11 +178,12 @@ create_systemd_units() {
 Description=Singbox Manager
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=${BASE_DIR}
-ExecStartPre=/bin/mkdir -p ${BASE_DIR}/logs ${RUNTIME_DIR}
+ExecStartPre=-/bin/mkdir -p ${BASE_DIR}/logs ${RUNTIME_DIR}
 ExecStartPre=${SINGBOX_BIN} check -c ${CONFIG_FILE}
 ${mem_line}
 ${gogc_line}
@@ -473,13 +474,21 @@ socks5_whitelist_apply() {
 }
 
 stop_service() {
-  local log_file="${BASE_DIR}/logs/sing-box.log" reason_file="${BASE_DIR}/logs/stop_reason.log"
+  local log_file="${BASE_DIR}/logs/sing-box.log" reason_file="${BASE_DIR}/logs/stop_reason.log" prev_file="${BASE_DIR}/logs/stop_reason.prev.log"
   if [ -s "${log_file}" ]; then
+    if [ -s "${reason_file}" ] && [ ! -L "${reason_file}" ]; then
+      cp -p -- "${reason_file}" "${prev_file}" 2>/dev/null || true
+      chmod 600 "${prev_file}" 2>/dev/null || true
+    fi
     tail -n 50 "${log_file}" >"${reason_file}" 2>/dev/null || true
     chmod 600 "${reason_file}" 2>/dev/null || true
   fi
   if systemd_available; then
-    systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1 || return 1
+    if ! systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1; then
+      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+        return 1
+      fi
+    fi
   elif openrc_available; then
     rc-service "${SERVICE_NAME}" stop >/dev/null 2>&1 || true
     kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}"
@@ -542,18 +551,35 @@ reload_service() {
 # 每次探活 1s 超时、间隔 1s）。UDP 节点不在此列（见 verify_data_plane_ready）。
 await_tcp_ports() {
   local host="$1" ports="$2" tries="${3:-${SBM_READINESS_RETRIES:-3}}"
-  local attempt port all_ok
+  local attempt port all_ok job
+  local -a port_list=() jobs=()
   [ -n "${ports}" ] || return 0
   [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries=3
+  for port in ${ports}; do
+    [[ "${port}" =~ ^[0-9]+$ ]] && port_list+=("${port}")
+  done
+  [ "${#port_list[@]}" -gt 0 ] || return 0
   for ((attempt = 1; attempt <= tries; attempt++)); do
     all_ok=1
-    for port in ${ports}; do
-      [[ "${port}" =~ ^[0-9]+$ ]] || continue
-      if ! probe_tcp_port "${host}" "${port}" 1; then
-        all_ok=0
-        break
-      fi
-    done
+    if [ "${#port_list[@]}" -gt 1 ] && [ "${#port_list[@]}" -le 16 ]; then
+      jobs=()
+      for port in "${port_list[@]}"; do
+        (probe_tcp_port "${host}" "${port}" 1 >/dev/null 2>&1) &
+        jobs+=("$!")
+      done
+      for job in "${jobs[@]}"; do
+        if ! wait "${job}" 2>/dev/null; then
+          all_ok=0
+        fi
+      done
+    else
+      for port in "${port_list[@]}"; do
+        if ! probe_tcp_port "${host}" "${port}" 1; then
+          all_ok=0
+          break
+        fi
+      done
+    fi
     [ "${all_ok}" = 1 ] && return 0
     sleep 1
   done
@@ -605,6 +631,9 @@ start_service() {
     systemctl daemon-reload || return 1
     if ! systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 && ! systemctl start "${SERVICE_NAME}" >/dev/null 2>&1; then
       print_err "systemd 启动 sing-box 失败。"
+      if systemctl is-failed --quiet "${SERVICE_NAME}" 2>/dev/null; then
+        print_info "提示：如因重启次数上限触发 start-limit，可先执行 systemctl reset-failed ${SERVICE_NAME} 再重试。"
+      fi
       stop_service || true
       return 1
     fi

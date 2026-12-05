@@ -93,9 +93,9 @@ get_public_ip() {
   # （4.ipw.cn / ip.3322.net / myip.ipip.net / cip.cc），首个合法公网 IP 即回，
   # 冷启动最坏耗时从 4×5s 降到 ≈5s（每 curl --max-time 5 为硬上限）。
   local -a probe_urls=()
-  local probe_tmp rawip _u _i _f
-  for ipver in "${families[@]}"; do
-    if [ "${ipver}" = "4" ]; then
+  local probe_tmp rawip _u _i _f probe_family
+  for probe_family in "${families[@]}"; do
+    if [ "${probe_family}" = "4" ]; then
       flag="--ipv4"
       probe_urls=(
         "https://api.ipify.org"
@@ -135,9 +135,10 @@ get_public_ip() {
         [ -f "${_f}" ] || continue
         if rawip="$(extract_public_ip "$(tr -d '\r\n' <"${_f}" 2>/dev/null || true)")"; then
           rm -rf "${probe_tmp}"
+          now="$(date +%s 2>/dev/null || printf '%s' "${now}")"
           PUBLIC_IP_CACHE="${rawip}"
           set_setting "public_ip" "${rawip}" || true
-          set_setting "public_ip_version" "${ipver}" || true
+          set_setting "public_ip_version" "${probe_family}" || true
           set_setting "public_ip_ts" "$now" || true
           printf '%s' "${PUBLIC_IP_CACHE}"
           return 0
@@ -147,9 +148,10 @@ get_public_ip() {
     else
       for url in "${probe_urls[@]}"; do
         if ip="$(extract_public_ip "$(curl -fsS --max-time 5 ${flag} "$url" 2>/dev/null | tr -d '\r\n' || true)")"; then
+          now="$(date +%s 2>/dev/null || printf '%s' "${now}")"
           PUBLIC_IP_CACHE="$ip"
           set_setting "public_ip" "$ip" || true
-          set_setting "public_ip_version" "${ipver}" || true
+          set_setting "public_ip_version" "${probe_family}" || true
           set_setting "public_ip_ts" "$now" || true
           printf '%s' "${PUBLIC_IP_CACHE}"
           return 0
@@ -236,7 +238,7 @@ any_node_port_alive() {
       fi
       port="$(node_value "$tag" "port" 2>/dev/null || true)"
       [ -n "${port}" ] || continue
-      probe_tcp_port "127.0.0.1" "${port}" "${SBM_PROBE_TIMEOUT_S:-2}" &
+      (probe_tcp_port "127.0.0.1" "${port}" "${SBM_PROBE_TIMEOUT_S:-2}" >/dev/null 2>&1) &
       jobs+=("$!")
     done < <(iter_node_tags)
     if [ "${#jobs[@]}" -eq 0 ]; then

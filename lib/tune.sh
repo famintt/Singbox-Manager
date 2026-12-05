@@ -94,6 +94,11 @@ net_tune_values() {
   NET_TUNE_FQ_INITIAL_QUANTUM="$(net_tune_number "net_tune_fq_initial_quantum" "${NET_TUNE_FQ_INITIAL_QUANTUM}")"
   buffer_mb="$(net_tune_buffer_mb)"
   NET_TUNE_BUFFER_MB="${buffer_mb}"
+  if [ "${buffer_mb}" -lt "${NET_TUNE_BUFFER_LARGE_MB}" ]; then
+    NET_TUNE_SOCKET_DEFAULT_BYTES=131072
+  else
+    NET_TUNE_SOCKET_DEFAULT_BYTES=262144
+  fi
   NET_TUNE_TCP_RMEM_MAX=$((buffer_mb * 1024 * 1024))
   NET_TUNE_TCP_WMEM_MAX=$((buffer_mb * 1024 * 1024))
   NET_TUNE_TCP_MEM="$(net_tune_tcp_mem_pages)"

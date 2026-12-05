@@ -58,17 +58,15 @@ delete_all_nodes() {
 
 print_node_list() {
   local idx=1
-  local tag protocol name port public_ip link
+  local tag protocol name port public_ip link rows
   if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
     public_ip=""
   else
     public_ip="$(get_public_ip)"
   fi
-  while IFS= read -r tag; do
+  rows="$(jq -r 'to_entries[] | [.key, (.value.protocol // "" | tostring | gsub("[\t\r\n]"; " ")), (.value.name // "" | tostring | gsub("[\t\r\n]"; " ")), ((.value.port // "") | tostring)] | @tsv' "${NODES_FILE}" 2>/dev/null || true)"
+  while IFS=$'\t' read -r tag protocol name port; do
     [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol")"
-    name="$(node_value "$tag" "name")"
-    port="$(node_value "$tag" "port")"
     link="$(build_share_link "$tag" "$public_ip")"
     # 名称一行、链接单独一行（链接顶格且前后留空行），方便终端里双击/三击
     # 整行复制；不再把"链接: "前缀和 URL 混在同一行。
@@ -81,7 +79,7 @@ print_node_list() {
       echo
     fi
     idx=$((idx + 1))
-  done < <(iter_node_tags)
+  done <<<"${rows}"
 
   if [ "${idx}" -eq 1 ]; then
     echo "当前没有节点。"
@@ -186,20 +184,27 @@ delete_node() {
 }
 
 show_status() {
-  local count installed_version
+  local count installed_version cc qdisc
   init_storage
   count="$(jq 'length' "${NODES_FILE}" 2>/dev/null || printf '0')"
   installed_version="${SINGBOX_VERSION#v}"
   if [ -x "${SINGBOX_BIN}" ]; then
-    installed_version="$("${SINGBOX_BIN}" version 2>/dev/null | head -n 1 | awk '{print $NF}')"
+    if command_exists timeout; then
+      installed_version="$(timeout 5 "${SINGBOX_BIN}" version 2>/dev/null | head -n 1 | awk '{print $NF}' || true)"
+    else
+      installed_version="$("${SINGBOX_BIN}" version 2>/dev/null | head -n 1 | awk '{print $NF}' || true)"
+    fi
     installed_version="${installed_version#v}"
     installed_version="${installed_version:-${SINGBOX_VERSION#v}}"
   fi
+  cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || printf '未知')"
+  qdisc="$(sysctl -n net.core.default_qdisc 2>/dev/null || printf '未知')"
   echo
   echo "项目名称：${PROJECT_NAME}"
   echo "当前版本：${SCRIPT_VERSION}"
   echo "服务状态：$(service_state)"
   echo "节点数量：${count}"
+  echo "网络拥塞：${cc} / ${qdisc}"
   if systemd_available; then
     if systemd_timer_active; then
       echo "守护定时器：active (下次触发已调度)"
@@ -217,7 +222,7 @@ show_status() {
   if clash_api_enabled; then
     # BUG-09：旧实现用 `|| true` 包住命令替换，退出码恒为 0，else 分支永远不可达。
     local _conns=""
-    if _conns="$(clash_api_conn_summary 2>/dev/null)"; then
+    if _conns="$(clash_api_conn_summary)"; then
       echo "实时连接：${_conns:-0 连接}"
     else
       echo "实时连接：不可用（sing-box 未跑或实验面未启用）"

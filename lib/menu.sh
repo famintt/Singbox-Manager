@@ -31,9 +31,16 @@ menu_add_node() {
 }
 
 print_header() {
+  local state count cc
   clear 2>/dev/null || true
   echo "=============================================="
   echo "${PROJECT_NAME} ${SCRIPT_VERSION}"
+  if [ -f "${NODES_FILE:-}" ]; then
+    state="$(service_state 2>/dev/null || printf '未知')"
+    count="$(jq 'length' "${NODES_FILE}" 2>/dev/null || printf '0')"
+    cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || printf '-')"
+    echo "状态: ${state} | 节点: ${count} | 拥塞: ${cc}"
+  fi
   echo "=============================================="
   echo
 }
@@ -94,6 +101,7 @@ ensure_menu_tty() {
 }
 
 main_menu() {
+  local choice=""
   if ! init_storage; then
     print_warn "存储目录初始化失败，菜单仍会显示；涉及写入的操作可能失败（请检查磁盘/权限）。"
   fi
@@ -108,11 +116,11 @@ main_menu() {
     echo "7. BBR+FQ+统一网络调优"
     echo "8. 全局设置"
     echo "9. 卸载"
-    echo "0. 退出"
+    echo "0. 退出  （快捷键：q 退出，? 帮助）"
     echo
     choice=""
-    read -r -p "请选择: " choice || true
-    if [ -z "${choice}" ] && [ ! -t 0 ]; then
+    if ! read -r -p "请选择: " choice; then
+      echo
       return 0
     fi
     case "${choice}" in
@@ -152,7 +160,11 @@ main_menu() {
       fi
       pause_menu
       ;;
-    0) exit 0 ;;
+    0 | q | Q) exit 0 ;;
+    '?')
+      print_cli_usage
+      pause_menu
+      ;;
     *)
       print_warn "无效的选择。"
       sleep 1
@@ -199,8 +211,8 @@ EOF
 prompt_with_default() {
   local prompt="$1"
   local default="$2"
-  local value
-  read -r -p "${prompt} [${default}]: " value
+  local value=""
+  read -r -p "${prompt} [${default}]: " value || return 1
   value="$(normalize_input "${value:-$default}")"
   printf '%s' "${value:-$default}"
 }
@@ -209,7 +221,7 @@ prompt_nonempty() {
   local prompt="$1"
   local value=""
   while [ -z "$value" ]; do
-    read -r -p "${prompt}: " value
+    read -r -p "${prompt}: " value || return 1
     value="$(normalize_input "$value")"
   done
   printf '%s' "$value"
@@ -217,15 +229,15 @@ prompt_nonempty() {
 
 prompt_optional_value() {
   local prompt="$1"
-  local value
-  read -r -p "${prompt}: " value
+  local value=""
+  read -r -p "${prompt}: " value || return 1
   normalize_input "$value"
 }
 
 confirm_yes() {
   local prompt="$1"
-  local answer
-  read -r -p "${prompt} [y/N]: " answer
+  local answer=""
+  read -r -p "${prompt} [y/N]: " answer || return 1
   answer="$(normalize_input "$answer")"
   [[ "$answer" =~ ^([Yy]|[Yy][Ee][Ss]|是)$ ]]
 }
@@ -233,8 +245,8 @@ confirm_yes() {
 prompt_choice() {
   local prompt="$1"
   local default="$2"
-  local value
-  read -r -p "${prompt} [${default}]: " value
+  local value=""
+  read -r -p "${prompt} [${default}]: " value || return 1
   value="$(normalize_input "${value:-$default}")"
   printf '%s' "${value,,}"
 }
@@ -293,7 +305,15 @@ prompt_port() {
       continue
     fi
     if ! port_available "$port"; then
-      print_warn "端口 ${port} 已被占用。"
+      local owner=""
+      if declare -F port_owner_name >/dev/null 2>&1; then
+        owner="$(port_owner_name "$port" 2>/dev/null || true)"
+      fi
+      if [ -n "${owner}" ]; then
+        print_warn "端口 ${port} 已被占用（进程：${owner}）。"
+      else
+        print_warn "端口 ${port} 已被占用。"
+      fi
       continue
     fi
     printf '%s' "$port"

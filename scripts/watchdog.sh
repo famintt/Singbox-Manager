@@ -153,6 +153,11 @@ probe_fail_escalate() {
   fi
   rm -f "${probe_fail_file}"
   print_warn "sing-box 连续 ${probe_fail} 次数据面探活失败，判定假死，强制重启。"
+  # 保留崩溃前日志快照，避免重启后覆盖故障现场
+  if [ -s "${LOG_DIR}/sing-box.log" ] && [ ! -L "${LOG_DIR}/sing-box.log" ] && [ ! -L "${LOG_DIR}/sing-box.log.prev" ]; then
+    cp -p -- "${LOG_DIR}/sing-box.log" "${LOG_DIR}/sing-box.log.prev" 2>/dev/null || true
+    chmod 600 "${LOG_DIR}/sing-box.log.prev" 2>/dev/null || true
+  fi
   # 1.2：重启前 dump 当前活动连接快照到运行时日志，辅助根因定位
   clash_api_dump_connections || true
   # BUG-03：不用 eval 拼接命令字符串（历史实现把命令当字符串执行，
@@ -347,14 +352,18 @@ ensure_argo_nodes() {
     if [ "${mode}" = "token" ]; then
       if start_token_tunnel "${tag}"; then
         bump_restart_count "${tag}"
-        date +%s >"${RUNTIME_DIR}/${tag}.restart_at" 2>/dev/null || true
+        if now="$(date +%s 2>/dev/null)" && [[ "${now}" =~ ^[0-9]+$ ]]; then
+          printf '%s\n' "${now}" >"${RUNTIME_DIR}/${tag}.restart_at" 2>/dev/null || true
+        fi
       fi
     else
       release_lock
       if start_temp_tunnel "${tag}"; then
         # 临时隧道启动即记录，成功与否由下轮域名核验/进程存活清空计数
         bump_restart_count "${tag}"
-        date +%s >"${RUNTIME_DIR}/${tag}.restart_at" 2>/dev/null || true
+        if now="$(date +%s 2>/dev/null)" && [[ "${now}" =~ ^[0-9]+$ ]]; then
+          printf '%s\n' "${now}" >"${RUNTIME_DIR}/${tag}.restart_at" 2>/dev/null || true
+        fi
       fi
       try_acquire_lock || true
     fi
@@ -373,6 +382,7 @@ probe_token_tunnel() {
     return 0
   fi
   fail_file="${RUNTIME_DIR}/${tag}.tunnel_probe_fail"
+  [ ! -L "${fail_file}" ] || return 1
   fails="$(tr -dc '0-9' <"${fail_file}" 2>/dev/null || true)"
   fails="${fails:-0}"
   fails=$((fails + 1))
@@ -398,7 +408,13 @@ write_metrics_line() {
   printf '{"ts":%s,"probe":%s}\n' "${ts}" "${probe}" >>"${RUNTIME_DIR}/metrics.jsonl" 2>/dev/null || true
   sz="$(wc -c <"${RUNTIME_DIR}/metrics.jsonl" 2>/dev/null | tr -d '[:space:]' || printf 0)"
   if [ -n "${sz}" ] && [ "${sz}" -gt 5242880 ]; then
-    mv "${RUNTIME_DIR}/metrics.jsonl" "${RUNTIME_DIR}/metrics.jsonl.1" 2>/dev/null || true
+    if [ -f "${RUNTIME_DIR}/metrics.jsonl.2" ]; then
+      mv -f "${RUNTIME_DIR}/metrics.jsonl.2" "${RUNTIME_DIR}/metrics.jsonl.3" 2>/dev/null || return 0
+    fi
+    if [ -f "${RUNTIME_DIR}/metrics.jsonl.1" ]; then
+      mv -f "${RUNTIME_DIR}/metrics.jsonl.1" "${RUNTIME_DIR}/metrics.jsonl.2" 2>/dev/null || return 0
+    fi
+    mv -f "${RUNTIME_DIR}/metrics.jsonl" "${RUNTIME_DIR}/metrics.jsonl.1" 2>/dev/null || true
   fi
 }
 

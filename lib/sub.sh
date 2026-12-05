@@ -370,13 +370,9 @@ sub_http_process_ok() {
   [ -n "${pid}" ] || return 1
   kill -0 "${pid}" 2>/dev/null || return 1
   if [ -d /proc ]; then
-    cmdline="$(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true)"
+    cmdline=" $(tr '\0' ' ' <"/proc/${pid}/cmdline" 2>/dev/null || true) "
     case "${cmdline}" in
-    *darkhttpd* | *http.server*) ;;
-    *) return 1 ;;
-    esac
-    case "${cmdline}" in
-    *"${port}"*) ;;
+    *"darkhttpd"*" --port ${port} "*" --addr 127.0.0.1 "* | *"http.server ${port} "*" --bind 127.0.0.1 "*) ;;
     *) return 1 ;;
     esac
   fi
@@ -478,15 +474,29 @@ sub_tunnel_start() {
   return 0
 }
 
+sub_stop_local_processes() {
+  local pid port
+  pid="$(read_pid_file "$(sub_http_pid_file)" 2>/dev/null || true)"
+  port="$(sub_local_port)"
+  if sub_http_process_ok "${pid}" "${port}"; then
+    kill_pid_file "$(sub_http_pid_file)" "" >/dev/null 2>&1 || true
+  else
+    rm -f "$(sub_http_pid_file)"
+  fi
+  kill_pid_file "$(sub_tunnel_pid_file)" "${CLOUDFLARED_BIN}" >/dev/null 2>&1 || true
+}
+
 sub_start() {
   sub_build_file || return 1
   if [ "$(sub_mode)" = "worker" ]; then
     sub_report || return 1
+    sub_stop_local_processes || true
     return 0
   fi
   if [ "$(sub_mode)" = "substore" ]; then
     # 失败/迁移歧义不得删除已缓存路由；调用方用返回值判断本次上报失败。
     sub_report_substore || return 1
+    sub_stop_local_processes || true
     return 0
   fi
   sub_http_start || return 1
@@ -499,15 +509,7 @@ sub_start() {
 
 sub_stop() {
   # 只停本实例记录在案的进程（PID 文件 + 命令行/端口核验），不做全机 pkill。
-  local pid port
-  pid="$(read_pid_file "$(sub_http_pid_file)" 2>/dev/null || true)"
-  port="$(sub_local_port)"
-  if sub_http_process_ok "${pid}" "${port}"; then
-    kill_pid_file "$(sub_http_pid_file)" "" >/dev/null 2>&1 || true
-  else
-    rm -f "$(sub_http_pid_file)"
-  fi
-  kill_pid_file "$(sub_tunnel_pid_file)" "${CLOUDFLARED_BIN}" >/dev/null 2>&1 || true
+  sub_stop_local_processes
   rm -f "$(sub_url_file)"
 }
 

@@ -708,7 +708,7 @@ OPENRC_SERVICE_FILE|/etc/init.d/singbox-manager|root
 SBM_UNINSTALL_TABLE
   [ -d "$BASE_DIR" ] || return 1
   [ -d "$LIB_DIR" ] || return 1
-  for entry in '/usr/local/etc/singbox-manager /usr/local/lib/singbox-manager'; do
+  for entry in /usr/local/etc/singbox-manager /usr/local/lib/singbox-manager; do
     uninstall_no_mounts "$entry" || return 1
   done
   for name in SYSTEMD_SERVICE_FILE SYSTEMD_WATCHDOG_SERVICE_FILE SYSTEMD_WATCHDOG_TIMER_FILE; do

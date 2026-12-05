@@ -39,6 +39,7 @@ LOCK_DIR_FALLBACK="${LOCK_FILE}.d"
 PUBLIC_IP_CACHE="${PUBLIC_IP_CACHE:-}"
 HAS_PUBLIC_IPV4=""
 CLOUDFLARED_LATEST_CACHE=""
+CLOUDFLARED_VERSION_CACHE=""
 NODE_META=()
 # 9.2：证书指纹进程级缓存（key 为"证书路径|mtime"），须在 env.sh（源文件最外层）声明，
 # 否则会被 sbm_load_all 的函数作用域吞掉变为局部变量。

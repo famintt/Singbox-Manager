@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Singbox-Manager 一键 SSH 命令生成器：支持多协议可视化配置、场景预设、命令导入反填与安全参数校验。" />
+  <meta name="theme-color" content="#0b1020" />
   <title>Singbox-Manager 一键SSH命令生成器</title>
   <style>
     :root {
@@ -43,7 +45,7 @@
       font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
       transition: background-color .3s, color .3s;
     }
-    .wrap { max-width: 1450px; margin: 28px auto 40px; padding: 0 20px; }
+    .wrap { max-width: 1360px; margin: 28px auto 40px; padding: 0 20px; }
     a { color: var(--acc); text-decoration: none; }
     a:hover { text-decoration: underline; }
 
@@ -81,9 +83,42 @@
       border: 1px solid var(--line);
       border-radius: 16px;
       padding: 20px;
-      transition: background-color .3s, border-color .3s;
+      transition: background-color .3s, border-color .25s, box-shadow .25s;
     }
-    body.light-mode .card { background: var(--card); box-shadow: 0 1px 3px rgba(15,23,42,.06); }
+    .card:hover { border-color: rgba(79,124,255,.42); }
+    body.light-mode .card { background: var(--card); box-shadow: 0 2px 8px rgba(15,23,42,.05); }
+    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
+    button.preset {
+      cursor: pointer; border-radius: 999px; font-size: 12.5px; font-weight: 500;
+      padding: 6px 13px; border: 1px solid var(--line);
+      background: var(--acc-soft); color: var(--ink); font-family: inherit;
+      transition: all .18s;
+    }
+    button.preset:hover { border-color: var(--acc); background: var(--acc); color: #fff; transform: translateY(-1px); }
+    .sub-panel { border-left: 2px solid var(--acc); padding-left: 12px; margin-top: 8px; }
+    .val-msg { font-size: 12.5px; color: var(--warn); margin: 6px 0 0; line-height: 1.5; }
+    .val-msg.err { color: var(--err); }
+    input.invalid { border-color: var(--err) !important; box-shadow: 0 0 0 2px rgba(239,68,68,.22); }
+    .import-box { margin: 10px 0; padding: 12px; border: 1px dashed var(--acc); border-radius: 12px; background: var(--acc-soft); }
+    .import-box textarea { min-height: 82px; margin-bottom: 8px; font-size: 12.5px; }
+    .toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      background: var(--card); color: var(--ink); border: 1px solid var(--acc);
+      padding: 10px 18px; border-radius: 12px; font-size: 13.5px;
+      box-shadow: 0 8px 24px rgba(0,0,0,.32); z-index: 1000; pointer-events: none;
+    }
+    @media (max-width: 700px) {
+      header h1 { font-size: 24px; }
+      .theme-btn { position: static; margin-bottom: 8px; }
+      .ctl > select.pick { position: static; width: 100%; transform: none; margin-top: 6px; }
+      .ctl { flex-wrap: wrap; }
+      .ctl > input.has-pick, .ctl > input.has-hint, .ctl > select.has-hint, .ctl > select.tight { padding-right: 12px; }
+      .hint-inline { position: static; transform: none; display: block; width: 100%; max-width: none; margin-top: 4px; }
+      .ctl > button.mini { position: static; transform: none; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition: none !important; animation: none !important; }
+    }
     .card h2 { margin: 0 0 6px; font-size: 19px; }
     .card h3 { margin: 16px 0 8px; font-size: 15px; color: var(--acc); }
     .card h3:first-of-type { margin-top: 10px; }
@@ -191,12 +226,12 @@
 <div class="wrap">
 
   <header>
-    <button id="theme-btn" class="theme-btn" title="切换深色/浅色模式">☀️</button>
+    <button id="theme-btn" class="theme-btn" title="切换深色/浅色模式" aria-label="切换深色或浅色主题">☀️</button>
     <h1>Singbox-Manager 🧰 一键SSH命令生成器<span class="ver">__VERSION__</span></h1>
     <p>
-      项目地址：<a href="https://github.com/famintt/Singbox-Manager" target="_blank">github.com/famintt/Singbox-Manager</a>
-      　|　<a href="https://guide.1733.dpdns.org/" target="_blank" rel="noopener">📖 订阅设置教程</a>
-      　|　其他命令查询：<a href="https://pkg.tbbbk.com/" target="_blank">pkg.tbbbk.com</a>（Linux 应用安装器 · 180+ 应用一键安装命令）
+      项目地址：<a href="https://github.com/famintt/Singbox-Manager" target="_blank" rel="noopener noreferrer">github.com/famintt/Singbox-Manager</a>
+      　|　<a href="https://guide.1733.dpdns.org/" target="_blank" rel="noopener noreferrer">📖 订阅设置教程</a>
+      　|　其他命令查询：<a href="https://pkg.tbbbk.com/" target="_blank" rel="noopener noreferrer">pkg.tbbbk.com</a>（Linux 应用安装器 · 180+ 应用一键安装命令）
     </p>
   </header>
 
@@ -206,6 +241,13 @@
       <div class="col">
       <section class="card">
         <h2>① 协议与端口 <span class="tip">填写端口即启用该协议，留空则不启用</span></h2>
+        <div class="presets" aria-label="常用场景预设">
+          <button type="button" class="preset" id="preset-minimal" data-preset="minimal">⚡ 极简推荐（Reality+HY2）</button>
+          <button type="button" class="preset" id="preset-full" data-preset="full">🚀 全家桶直连</button>
+          <button type="button" class="preset" id="preset-cdn" data-preset="cdn">☁️ CDN 中转</button>
+          <button type="button" class="preset" id="preset-argo" data-preset="argo">🚇 Argo 免端口</button>
+          <button type="button" class="preset" id="preset-mtp" data-preset="mtp">✈️ MTProxy</button>
+        </div>
 
         <h3>直连协议（可自由组合）</h3>
         <div class="pgrid">
@@ -218,6 +260,7 @@
           <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444（侧车进程，需 otter-client 导入）" inputmode="numeric"></div>
         </div>
         <p class="note" id="snell-client-note"><strong>Snell 客户端提醒：</strong>v2rayN 暂不支持将 Snell 订阅导入为独立节点；使用 Clash/Mihomo 客户端订阅 Snell v6 时，必须使用 Mihomo 1.19.34 或以上内核（仅更新客户端界面不够）。</p>
+        <p class="val-msg err" id="port-validation" style="display:none" role="alert"></p>
       </section>
 
       <section class="card">
@@ -379,6 +422,7 @@
             <button type="button" class="mini" id="gen-uuid">生成</button>
           </div>
         </div>
+        <p class="val-msg" id="uuid-warn" style="display:none"></p>
         <div class="row">
           <label>节点名称前缀 <span class="pill">name</span></label>
           <input type="text" id="name" placeholder="如 HK，生成 HK-Reality / HK-HY2 等">
@@ -495,6 +539,7 @@
           <label>隧道 Token <span class="pill">agk</span></label>
           <input type="text" id="agk" placeholder="ey 开头字符串或 {…} JSON">
         </div>
+        <p class="val-msg" id="argo-fixed-warn" style="display:none">固定隧道需同时填写 agn 与 agk，否则安装时将自动回退为临时隧道。</p>
         </div>
         </div>
         <div class="sep"></div>
@@ -628,10 +673,10 @@
         <div id="sub-worker-note">
         <p class="note">
           需先部署
-          <a href="https://github.com/famintt/sub-worker" target="_blank" rel="noopener">sub-worker</a>：
+          <a href="https://github.com/famintt/sub-worker" target="_blank" rel="noopener noreferrer">sub-worker</a>：
           创建 KV 绑定 <code>SUBS</code>，设置 Secret <code>TOKEN</code>，再把 Worker 域名和同一个 TOKEN 填到上面两行。
           两项都填写后才会启用 Worker 订阅。
-          <a href="https://guide.1733.dpdns.org/" target="_blank" rel="noopener">📖 图文教程（15 分钟）</a>
+          <a href="https://guide.1733.dpdns.org/" target="_blank" rel="noopener noreferrer">📖 图文教程（15 分钟）</a>
         </p>
         </div>
         </div>
@@ -682,16 +727,25 @@
             <option value="wget">wget</option>
           </select>
         </label>
-        <button id="copy" class="primary" type="button">📋 复制命令</button>
+        <button id="copy" class="primary" type="button" aria-label="复制生成的 SSH 命令">📋 复制命令</button>
+        <button id="import-toggle" class="mini" type="button" aria-label="粘贴已有命令反填表单">📥 导入已有命令</button>
         <button id="reset" class="ghost" type="button">♻️ 重置表单</button>
       </div>
-      <textarea id="cmd" readonly spellcheck="false"></textarea>
-      <p class="hint">提示：整段复制粘贴到 SSH 终端回车即可执行（多行 \ 续行符已处理好）。字符串值已用英文单引号包裹，含特殊字符的密码也不会被截断；留空的项目不会出现在命令里。</p>
+      <div id="import-box" class="import-box" style="display:none">
+        <textarea id="import-input" spellcheck="false" placeholder="粘贴之前生成的 sbm / install.sh 命令（如 vlrt=2083 hypt=2082 name='HK' sbm rep），点击下方按钮自动回填表单"></textarea>
+        <div class="out-tools" style="margin:0">
+          <button id="import-apply" class="primary" type="button">解析并回填表单</button>
+          <button id="import-cancel" class="ghost" type="button">收起</button>
+        </div>
+      </div>
+      <textarea id="cmd" readonly spellcheck="false" aria-label="生成的 SSH 一键命令"></textarea>
+      <p class="hint">提示：整段复制粘贴到 SSH 终端回车即可执行（支持快捷键 Ctrl/Cmd+Enter 快速复制）。字符串值已用英文单引号包裹，含特殊字符的密码也不会被截断；留空的项目不会出现在命令里。</p>
     </section>
   </div>
+  <div id="aria-toast" class="toast" role="status" aria-live="polite" style="display:none"></div>
 
   <footer>
-    本页面为 <a href="https://github.com/famintt/Singbox-Manager" target="_blank">famintt/Singbox-Manager</a> 的一键命令生成辅助界面，仅供学习交流，请遵守所在地法律法规。
+    本页面为 <a href="https://github.com/famintt/Singbox-Manager" target="_blank" rel="noopener noreferrer">famintt/Singbox-Manager</a> 的一键命令生成辅助界面，仅供学习交流，请遵守所在地法律法规。
   </footer>
 </div>
 
@@ -706,12 +760,14 @@
 
   var SBM_CMDS = [
     ['sbm', '打开交互式主菜单'],
+    ['sbm status', '查看服务与节点状态（支持 --format json）'],
+    ['sbm doctor', '一键健康诊断（内核/配置/证书/BBR/磁盘）'],
     ['sbm help', '查看命令用法'],
     ['sbm list', '查看节点与分享链接'],
     ['sbm sub url', '查看/生成订阅链接'],
     ['sbm sub status', '查看订阅服务状态'],
-    ['sbm logs', '查看运行日志（最近100行）'],
-    ['sbm log_stop', '查看服务停止原因'],
+    ['sbm logs', '查看运行日志（支持 --prev / --follow）'],
+    ['sbm log_stop', '查看服务停止原因（支持 --prev）'],
     ['sbm rep', '覆盖式一键安装（按环境变量重建节点）'],
     ['sbm ins', '追加式一键安装（保留已有节点）'],
     ['sbm delall', '删除全部节点并重启服务'],
@@ -786,21 +842,36 @@
     return Array.prototype.map.call(arr, function (x) { return chars[x % chars.length]; }).join('');
   }
   async function copyText(t) {
-    try { await navigator.clipboard.writeText(t); return true; }
-    catch (e) {
+    try {
+      if (navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(t);
+        return true;
+      }
+    } catch (e) {}
+    try {
       var ta = document.createElement('textarea');
       ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.select();
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (_) {}
       ta.remove(); return ok;
-    }
+    } catch (_) { return false; }
+  }
+  var _toastTimer = null;
+  function showToast(msg) {
+    var el = $id('aria-toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.style.display = '';
+    clearTimeout(_toastTimer);
+    _toastTimer = setTimeout(function () { el.style.display = 'none'; }, 1800);
   }
   function flashBtn(btn, ok) {
     if (!btn) return;
     var old = btn.getAttribute('data-old') || btn.textContent;
     btn.setAttribute('data-old', old);
     btn.textContent = ok ? '✅ 已复制' : '❌ 复制失败';
+    showToast(ok ? '✅ 已复制到剪贴板' : '❌ 复制失败，请手动选中复制');
     clearTimeout(btn._t);
     btn._t = setTimeout(function () { btn.textContent = old; }, 1200);
   }
@@ -942,7 +1013,125 @@
     return wrapCmd(envs, tail);
   }
 
+  function validateForm() {
+    var seen = {};
+    var errs = [];
+    var portIds = ['vlrt', 'snpt', 'anypt', 'tupt', 'hypt', 'otpt', 'wspt', 'argo_pt', 'socks5pt', 'mtpt'];
+    portIds.forEach(function (id) {
+      var el = $id(id);
+      if (!el) return;
+      if (el.disabled) {
+        if (el.classList) el.classList.toggle('invalid', false);
+        return;
+      }
+      var v = String(el.value || '').trim();
+      if (!v) {
+        if (el.classList) el.classList.toggle('invalid', false);
+        return;
+      }
+      var bad = !/^\d{1,5}$/.test(v) || Number(v) < 1 || Number(v) > 65535;
+      if (bad) {
+        errs.push('端口 ' + id + '=' + v + ' 无效（需 1–65535）');
+      } else if (seen[v]) {
+        errs.push('端口冲突：' + seen[v] + ' 与 ' + id + ' 共用端口 ' + v);
+        bad = true;
+      } else {
+        seen[v] = id;
+      }
+      if (el.classList) el.classList.toggle('invalid', bad);
+    });
+    var pv = $id('port-validation');
+    if (pv) {
+      pv.textContent = errs.join('；');
+      pv.style.display = errs.length ? '' : 'none';
+    }
+    var uv = val('uuid');
+    var uw = $id('uuid-warn');
+    if (uw) {
+      var badUuid = !!uv && !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(uv);
+      uw.textContent = badUuid ? '提示：当前 UUID 非标准 36 位 UUIDv4 格式，建议使用右侧「生成」按钮。' : '';
+      uw.style.display = badUuid ? '' : 'none';
+    }
+    var afw = $id('argo-fixed-warn');
+    if (afw) {
+      var fixedIncomplete = val('argo') === 'vlpt' && val('argo-tunnel-mode') === 'fixed' && (!val('agn') || !val('agk'));
+      afw.style.display = fixedIncomplete ? '' : 'none';
+    }
+  }
+
+  function parseBashAssignments(text) {
+    var out = {};
+    var normalized = String(text || '').replace(/\\\r?\n/g, ' ');
+    var re = /(?:^|\s)([a-z_][a-z0-9_]*)=(?:'((?:[^']|'\\'')*)'|"([^"]*)"|([^\s'"\\]+))/g;
+    var m;
+    while ((m = re.exec(normalized)) !== null) {
+      var raw = m[2] !== undefined ? m[2].replace(/'\\''/g, "'") : (m[3] !== undefined ? m[3] : (m[4] || ''));
+      out[m[1]] = raw;
+    }
+    return out;
+  }
+
+  function applyCommandText(text) {
+    var vars = parseBashAssignments(text);
+    var keys = Object.keys(vars);
+    if (!keys.length) return 0;
+    if (vars.ws_mode === 'cdn' || vars.wspt) { var wm = $id('ws-mode'); if (wm) wm.value = 'cdn'; }
+    if (vars.argo === 'vlpt') {
+      var ag = $id('argo'); if (ag) ag.value = 'vlpt';
+      var atm = $id('argo-tunnel-mode'); if (atm) atm.value = (vars.agn || vars.agk) ? 'fixed' : 'temporary';
+    }
+    if (vars.mtpt) { var mm = $id('mtp-mode'); if (mm) mm.value = 'on'; }
+    if (vars.socks5pt) {
+      var sm = $id('socks5-mode'); if (sm) sm.value = 'on';
+      if (vars.socks5_wl_flag === '1' || vars.socks5_ips) {
+        var wl = $id('socks5-wl-mode'); if (wl) wl.value = 'on';
+      }
+    }
+    if (vars.sub === '1') {
+      var subm = $id('sub-mode'); if (subm) subm.value = vars.sub_mode === 'substore' ? 'substore' : 'worker';
+    }
+    if (vars.net_tune === '0' || vars.tuic_zero_rtt === '0' || vars.dns_servers || vars.server_ip || vars.direct_host || vars.debug_flag === '1') {
+      var adv = $id('advanced-net'); if (adv) adv.value = 'on';
+    }
+    if (vars.reality_private || vars.reality_public) {
+      var rkm = $id('reality-key-mode'); if (rkm) rkm.value = 'on';
+    }
+    syncAll();
+    var map = {
+      vlrt: 'vlrt', snpt: 'snpt', sn_version: 'sn_version', anypt: 'anypt', tupt: 'tupt', hypt: 'hypt', otpt: 'otpt',
+      wspt: 'wspt', cdn_host: 'cdn_host', cdn_port: 'cdn_port', ws_cdn_sni: 'ws_cdn_sni', cert: 'ws_cert_mode',
+      argo_pt: 'argo_pt', argo_cdn_host: 'argo_cdn_host', argo_cdn_port: 'argo_cdn_port', agn: 'agn', agk: 'agk',
+      mtpt: 'mtpt', socks5pt: 'socks5pt', socks5_username: 'socks5-username', socks5_password: 'socks5-password', socks5_ips: 'socks5-ips',
+      uuid: 'uuid', name: 'name', passwd: 'passwd',
+      vl_sni: 'vl_sni', tu_sni: 'tu_sni', any_sni: 'any_sni', hy_sni: 'hy_sni',
+      reality_private: 'reality-private', reality_public: 'reality-public',
+      net_tune: 'net_tune', tuic_zero_rtt: 'tuic_zero_rtt', dns_servers: 'dns_servers', server_ip: 'server_ip', direct_host: 'direct_host', debug_flag: 'debug_flag',
+      sub_domain: 'sub-domain', sub_token: 'sub-token', sub_read_token: 'sub-read-token',
+      sub_machine: 'sub-machine', sub_shared_name: 'sub-shared-name', sub_collection: 'sub-collection', sub_api: 'sub-api', sub_target: 'sub-target'
+    };
+    Object.keys(map).forEach(function (k) {
+      if (vars[k] !== undefined) {
+        var el = $id(map[k]);
+        if (el) el.value = vars[k];
+      }
+    });
+    if (vars.sub_shared === '1' && $id('sub-shared')) $id('sub-shared').checked = true;
+    if (/\bsbm\s+(ins|rep)\b/.test(text)) {
+      var cf = $id('cmd-form'); if (cf) cf.value = 'sbm';
+    }
+    var tailM = text.match(/\b(ins|rep)\s*$/);
+    if (tailM && $id('sbm-tail')) $id('sbm-tail').value = tailM[1];
+    syncAll();
+    regen();
+    return keys.length;
+  }
+
+  function syncAll() {
+    syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
+  }
+
   function regen() {
+    validateForm();
     $id('cmd').value = buildSbm();
   }
 
@@ -1055,7 +1244,71 @@
 
   /* ---------------- 事件绑定 ---------------- */
   document.addEventListener('input', function () { syncReality(); regen(); });
-  document.addEventListener('change', function () { syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm(); regen(); });
+  document.addEventListener('change', function () { syncAll(); regen(); });
+  document.addEventListener('keydown', function (e) {
+    if (e && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      if (e.target && e.target.id === 'import-input') return;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      var copyBtn = $id('copy');
+      if (copyBtn && !copyBtn.disabled && typeof copyBtn.click === 'function') copyBtn.click();
+    }
+  });
+
+  var PRESETS = {
+    minimal: { vlrt: '2083', hypt: '11443' },
+    full: { vlrt: '2083', anypt: '5443', tupt: '10443', hypt: '11443', snpt: '24443' },
+    cdn: { 'ws-mode': 'cdn', wspt: '8443' },
+    argo: { argo: 'vlpt', argo_pt: '8001' },
+    mtp: { 'mtp-mode': 'on', mtpt: '443' }
+  };
+  document.querySelectorAll('button.preset').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var key = btn.getAttribute('data-preset');
+      var preset = PRESETS[key];
+      if (!preset) return;
+      ['vlrt', 'snpt', 'anypt', 'tupt', 'hypt', 'otpt', 'wspt', 'argo_pt', 'socks5pt', 'mtpt'].forEach(function (id) {
+        var el = $id(id); if (el) el.value = '';
+      });
+      ['ws-mode', 'argo', 'mtp-mode', 'socks5-mode'].forEach(function (id) {
+        var el = $id(id); if (el) el.value = '';
+      });
+      Object.keys(preset).forEach(function (k) {
+        var el = $id(k); if (el) el.value = preset[k];
+      });
+      syncAll();
+      Object.keys(preset).forEach(function (k) {
+        var el = $id(k); if (el) el.value = preset[k];
+      });
+      syncAll();
+      regen();
+      showToast('已应用预设：' + btn.textContent);
+    });
+  });
+
+  var importToggle = $id('import-toggle');
+  var importBox = $id('import-box');
+  var importApply = $id('import-apply');
+  var importCancel = $id('import-cancel');
+  if (importToggle && importBox) {
+    importToggle.addEventListener('click', function () {
+      importBox.style.display = importBox.style.display === 'none' ? '' : 'none';
+    });
+  }
+  if (importCancel && importBox) {
+    importCancel.addEventListener('click', function () { importBox.style.display = 'none'; });
+  }
+  if (importApply) {
+    importApply.addEventListener('click', function () {
+      var inp = $id('import-input');
+      var count = applyCommandText(inp ? inp.value : '');
+      if (count > 0) {
+        if (importBox) importBox.style.display = 'none';
+        showToast('已解析 ' + count + ' 项参数并回填表单');
+      } else {
+        showToast('未识别到有效的变量赋值（如 vlrt=2083）');
+      }
+    });
+  }
 
   $id('gen-uuid').addEventListener('click', function () { $id('uuid').value = genUuid(); regen(); });
   $id('gen-passwd').addEventListener('click', function () { $id('passwd').value = genPassword(); regen(); });
@@ -1077,9 +1330,12 @@
   themeBtn.addEventListener('click', function () {
     applyTheme(document.body.classList.contains('light-mode') ? 'dark' : 'light');
   });
-  var savedTheme = 'dark';
-  try { savedTheme = localStorage.getItem('sbm-theme') || 'dark'; } catch (e) {}
-  applyTheme(savedTheme);
+  var savedTheme = '';
+  try { savedTheme = localStorage.getItem('sbm-theme') || ''; } catch (e) {}
+  if (!savedTheme && typeof window.matchMedia === 'function') {
+    savedTheme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  applyTheme(savedTheme || 'dark');
 
   /* ---------------- 初始化 ---------------- */
   // 给所有端口输入框追加 🎲 随机端口按钮
@@ -1152,7 +1408,7 @@
     });
   });
 
-syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
+  syncAll();
   regen();
 })();
 </script>

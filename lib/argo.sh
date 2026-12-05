@@ -21,15 +21,29 @@ argo_required() {
 # 无 Argo 节点时回收 cloudflared 二进制；仍有运行中的隧道进程则保留到进程退出，
 # 避免删除正在使用的可执行文件后 systemd/pid 记录混乱。
 cleanup_unused_cloudflared() {
+  local proc_dir exe comm
   [ -x "${CLOUDFLARED_BIN}" ] || return 0
   if argo_required; then
     return 0
   fi
-  if command_exists pgrep && pgrep -f "${CLOUDFLARED_BIN} tunnel" >/dev/null 2>&1; then
+  if [ -d /proc ]; then
+    for proc_dir in /proc/[0-9]*; do
+      [ -r "${proc_dir}/comm" ] || continue
+      comm="$(tr -d '\r\n' <"${proc_dir}/comm" 2>/dev/null || true)"
+      [ "${comm}" = "cloudflared" ] || continue
+      exe="$(readlink "${proc_dir}/exe" 2>/dev/null || true)"
+      exe="${exe% (deleted)}"
+      if [ "${exe}" = "${CLOUDFLARED_BIN}" ] || [ "${exe}" = "$(readlink -f -- "${CLOUDFLARED_BIN}" 2>/dev/null || printf '%s' "${CLOUDFLARED_BIN}")" ]; then
+        print_warn "检测到仍在运行的 cloudflared 进程，暂不回收二进制。"
+        return 0
+      fi
+    done
+  elif command_exists pgrep && pgrep -x cloudflared >/dev/null 2>&1; then
     print_warn "检测到仍在运行的 cloudflared 进程，暂不回收二进制。"
     return 0
   fi
   if rm -f "${CLOUDFLARED_BIN}"; then
+    CLOUDFLARED_VERSION_CACHE=""
     print_info "未启用 Argo，已移除 cloudflared（约 40MB 磁盘）；需要时会在添加 Argo 节点时自动安装。"
   fi
 }
@@ -249,9 +263,22 @@ argo_edge_ip_version() {
 probe_edge_family() {
   local fam="$1"
   local ip
-  # getent ahostsv4/ahostsv6 返回"族内全部地址 STREAM/PROTO"行，取首个地址
+  # Bash /dev/tcp 不支持 IPv6 字面量（含冒号会语法报错），IPv6 族改走 curl --ipv6 探测。
+  if [ "${fam}" = "6" ]; then
+    if command_exists curl; then
+      local code=""
+      code="$(curl -s --ipv6 --connect-timeout 4 --max-time 6 -o /dev/null -w '%{http_code}' \
+        "https://region1.v2.argotunnel.com/" 2>/dev/null || true)"
+      [[ "${code}" =~ ^[1-5][0-9]{2}$ ]] && return 0
+    fi
+    if command_exists nc; then
+      timeout 4 nc -6 -z -w 3 region1.v2.argotunnel.com 443 >/dev/null 2>&1 && return 0
+    fi
+    return 1
+  fi
+  # getent ahostsv4 返回"族内全部地址 STREAM/PROTO"行，取首个地址
   ip="$(getent "ahostsv${fam}" region1.v2.argotunnel.com 2>/dev/null | awk 'NR==1{print $1}' || true)"
-  if [ -n "${ip}" ]; then
+  if [ -n "${ip}" ] && [[ "${ip}" != *:* ]]; then
     if command_exists timeout; then
       timeout 4 bash -c "exec 3<>/dev/tcp/${ip}/443" >/dev/null 2>&1
     else
@@ -343,8 +370,17 @@ cloudflared_installed_version() {
     printf '未安装（仅 Argo 节点需要）'
     return 0
   fi
-  out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
-  printf '%s' "${out#cloudflared version }"
+  if [ -n "${CLOUDFLARED_VERSION_CACHE:-}" ]; then
+    printf '%s' "${CLOUDFLARED_VERSION_CACHE}"
+    return 0
+  fi
+  if command_exists timeout; then
+    out="$(timeout 5 "${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
+  else
+    out="$("${CLOUDFLARED_BIN}" version 2>/dev/null | head -n 1 || true)"
+  fi
+  CLOUDFLARED_VERSION_CACHE="${out#cloudflared version }"
+  printf '%s' "${CLOUDFLARED_VERSION_CACHE}"
 }
 
 cleanup_argo_pid() {
