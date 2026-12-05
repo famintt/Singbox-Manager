@@ -93,7 +93,7 @@ kill_pid_file() {
 }
 
 compute_go_mem_limit_mb() {
-  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct _tag protocol _port _mode
+  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct _tag protocol _port _mode cores=1
   total_mb=$(( $(effective_memory_kb) / 1024 ))
   [ "$total_mb" -gt 0 ] || return 1
   # Reserve OS/native allocations first; divide the remaining Go budget across all tunnels.
@@ -109,12 +109,16 @@ compute_go_mem_limit_mb() {
     sub_mb=8
     if [ "$(sub_mode)" = temp ]; then count=$((count + 1)); fi
   fi
+  resource_other_manager_counts || return 1
+  cores=$((1 + RESOURCE_OTHER_CORE_COUNT))
+  count=$((count + RESOURCE_OTHER_ARGO_COUNT)); sidecars=$((sidecars + RESOURCE_OTHER_AUX_COUNT))
+  sub_mb=$((sub_mb + RESOURCE_OTHER_SUB_MB))
   pool=$((total_mb - reserve - sub_mb - sidecars * 16))
   [ "$pool" -ge 24 ] || { print_err "系统及侧车预留后内存不足。"; return 1; }
   pct="${SBM_GOMEM_LIMIT_PCT:-60}"
   [[ "$pct" =~ ^[1-9][0-9]?$ ]] && [ "$pct" -le 85 ] || return 1
-  if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100)); argo_mb=$(((pool - core_mb) / count))
-  else core_mb=$pool; argo_mb=0; fi
+  if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100 / cores)); argo_mb=$(((pool - core_mb * cores) / count))
+  else core_mb=$((pool / cores)); argo_mb=0; fi
   if [ "$core_mb" -lt 24 ] || { [ "$count" -gt 0 ] && [ "$argo_mb" -lt 16 ]; }; then
     print_err "内存预算不足：${total_mb}MiB / ${count} 个 Argo；请减少节点。"; return 1
   fi

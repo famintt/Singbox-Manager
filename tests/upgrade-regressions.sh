@@ -46,6 +46,8 @@ for invalid in 0 -1 01 nope '1;touch bad'; do
   if SBM_DOWNLOAD_TIMEOUT="$invalid" download_file https://fixture.invalid "$TMP/out"; then fail invalid; fi
   [ ! -s "$TMP/calls" ] || fail 'invalid budget invoked tool'
 done
+source "$ROOT/lib/resources.sh"
+RESOURCE_DISABLE_OTHER_MANAGERS=1
 source "$ROOT/lib/service.sh"
 effective_memory_kb() { printf 131072; }
 manager_env_or_setting() { printf 0; }

@@ -706,6 +706,12 @@
     <section class="card span2">
       <h2>生成的 SSH 一键命令 <span class="pill" id="out-script">sb.sh</span></h2>
       <div class="out-tools">
+        <label>任务
+          <select id="task-mode" aria-label="选择安装或维护任务">
+            <option value="append">追加节点</option><option value="first">首次安装</option>
+            <option value="replace">覆盖节点</option><option value="doctor">只读排障</option>
+          </select>
+        </label>
         <label>下载方式
           <select id="dl">
             <option value="curl">curl</option>
@@ -890,6 +896,7 @@
 
   /* ---------------- 命令生成 ---------------- */
   function buildSbm() {
+    if (val('task-mode') === 'doctor') return 'sbm doctor';
     var tail = val('sbm-tail') || 'ins';
     var envs = [];
     // MTProxy：独立 Go 版，端口变量 mtpt；与下方 sing-box 协议无关
@@ -1120,13 +1127,13 @@
   var revealSecrets = false;
   var actualCommand = '';
   function maskCommand(command) {
-    return command.replace(/\b(uuid|passwd|socks5_password|reality_private|agk|key_b64|sub_token|sub_read_token)=('(?:[^']|'\\'')*'|[^ ]+)/g, function (_, key) { return key + "='••••••'"; });
+    return command.replace(/\b(uuid|passwd|socks5_password|reality_private|agk|key_b64|sub_token|sub_report_token|sub_read_token)=('(?:[^']|'\\'')*'|[^ ]+)/g, function (_, key) { return key + "='••••••'"; });
   }
   function regen() {
     validateForm();
     actualCommand = buildSbm();
     $id('cmd').value = revealSecrets ? actualCommand : maskCommand(actualCommand);
-    $id('action-plan').textContent = (val('sbm-tail') === 'rep' ? '覆盖计划：删除现有节点并按表单重建；复制前需再次确认。' : '追加计划：保留现有节点并添加表单中的节点。') + ' 复制会包含完整密钥，请仅粘贴到可信服务器。';
+    $id('action-plan').textContent = val('task-mode') === 'doctor' ? '只读检查配置、服务、资源及待恢复事务。' : (val('sbm-tail') === 'rep' ? '覆盖计划：删除现有节点并按表单重建；复制前需再次确认。' : '追加计划：保留现有节点并添加表单中的节点。') + ' 复制会包含完整密钥，请仅粘贴到可信服务器。';
   }
 
   /* ---------------- 状态联动 ---------------- */
@@ -1278,8 +1285,12 @@
   $id('gen-s5user').addEventListener('click', function () { $id('socks5-username').value = genPassword(); regen(); });
   $id('gen-s5pass').addEventListener('click', function () { $id('socks5-password').value = genPassword(); regen(); });
 
+  $id('task-mode').addEventListener('change', function () {
+    if (val('task-mode') !== 'doctor') $id('sbm-tail').value = val('task-mode') === 'replace' ? 'rep' : 'ins';
+    regen();
+  });
   $id('copy').addEventListener('click', async function () {
-    if (val('sbm-tail') === 'rep' && !window.confirm('确认生成覆盖命令？执行后会清空当前节点并重建。请先备份。')) return;
+    if (val('task-mode') !== 'doctor' && val('sbm-tail') === 'rep' && !window.confirm('确认生成覆盖命令？执行后会清空当前节点并重建。请先备份。')) return;
     flashBtn($id('copy'), await copyText(actualCommand));
   });
   $id('show-secrets').addEventListener('click', function () {

@@ -3,6 +3,7 @@ set -eEuo pipefail
 cd "$(dirname "$0")/.."
 for file in lib/*.sh sb.sh install.sh; do bash -n "$file"; done
 bash tests/audit-resources.sh
+bash tests/resource-stack-regressions.sh
 bash tests/upgrade-regressions.sh
 bash tests/uninstall-regressions.sh
 bash tests/permissions-regressions.sh

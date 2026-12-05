@@ -353,3 +353,20 @@ test('worker build template enforces hardened security headers and HEAD handling
   assert.ok(buildPy.includes("request.method === 'HEAD'"));
   assert.ok(buildPy.includes('405'));
 });
+
+
+test('task selection exposes maintenance and keeps append as the default', async () => {
+  const page = loadPage();
+  assert.equal(page.get('task-mode').value, 'append');
+  assert.match(page.command(), /ins$/);
+  page.set('task-mode', 'doctor');
+  await page.get('task-mode').emit('change');
+  assert.equal(page.command(), 'sbm doctor');
+  assert.match(page.get('action-plan').textContent, /只读/);
+  page.set('task-mode', 'replace');
+  await page.get('task-mode').emit('change');
+  assert.match(page.command(), /rep$/);
+  page.set('task-mode', 'first');
+  await page.get('task-mode').emit('change');
+  assert.match(page.command(), /ins$/);
+});

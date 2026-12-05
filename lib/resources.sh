@@ -57,7 +57,7 @@ resource_memory_snapshot() (
       done
     fi
   fi
-  if [ "$found" != 1 ]; then
+  if [ "$found" != 1 ] || [ "$unreadable" != 0 ]; then
     [ "$effective" -le 262144 ] || effective=262144
   fi
   [ "$effective" -gt 0 ] || effective=1
@@ -68,4 +68,31 @@ resource_memory_snapshot() (
 
 effective_memory_kb() {
   resource_memory_snapshot | awk -F= '$1=="effective_kb" {print $2}'
+}
+
+# Existing managers share the same host allowance; never give each a full host budget.
+# The caller counts its own in-flight inventory; only other installed state is read here.
+resource_other_manager_counts() {
+  RESOURCE_OTHER_CORE_COUNT=0 RESOURCE_OTHER_ARGO_COUNT=0 RESOURCE_OTHER_AUX_COUNT=0 RESOURCE_OTHER_SUB_MB=0
+  [ "${RESOURCE_DISABLE_OTHER_MANAGERS:-${SBM_TEST_MODE:-0}}" != 1 ] || return 0
+  local file manager counts argo aux nodes mode base state_root="${RESOURCE_MANAGER_STATE_ROOT:-/usr/local/etc}"
+  for manager in singbox mihomo xray; do
+    file="$state_root/$manager-manager/nodes.json"
+    [ "$file" != "${NODES_FILE:-}" ] && [ -s "$file" ] || continue
+    counts="$(jq -er --arg manager "$manager" 'select(type == "object") | [length,
+      ([.[] | select((.protocol // "") | test("argo"))] | length),
+      ([.[] | select(.protocol == "otter" or ($manager != "singbox" and .protocol == "snell") or
+         ($manager == "xray" and (.protocol == "hy2" or .protocol == "hysteria2" or .protocol == "tuic-v5" or .protocol == "tuic")))] | length)] | @tsv' "$file" 2>/dev/null)" || return 1
+    IFS=$'\t' read -r nodes argo aux <<<"$counts"
+    [ "$nodes" -gt 0 ] || continue
+    RESOURCE_OTHER_CORE_COUNT=$((RESOURCE_OTHER_CORE_COUNT + 1))
+    RESOURCE_OTHER_ARGO_COUNT=$((RESOURCE_OTHER_ARGO_COUNT + argo))
+    RESOURCE_OTHER_AUX_COUNT=$((RESOURCE_OTHER_AUX_COUNT + aux))
+    RESOURCE_OTHER_SUB_MB=$((RESOURCE_OTHER_SUB_MB + 8))
+    base="${file%/*}"
+    if [ -s "$base/settings.json" ]; then
+      mode="$(jq -r '.sub_mode // empty' "$base/settings.json" 2>/dev/null)" || return 1
+      [ "$mode" != temp ] || RESOURCE_OTHER_ARGO_COUNT=$((RESOURCE_OTHER_ARGO_COUNT + 1))
+    fi
+  done
 }
