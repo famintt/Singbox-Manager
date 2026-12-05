@@ -50,7 +50,7 @@ REPO_NAME="Singbox-Manager"
 PROJECT_VERSION="v2.3.0"
 PACKAGE_NAME="singbox-manager-v2.3.0.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="45c593edddd54a6d334538896cf71808260ce0bb613d87d243d3d248c3b26366"
+PACKAGE_SHA256="814e9a33b6c6a2a175c82f638b260b87b05d7305562be4f14dd3fcefab865e4e"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
