@@ -105,7 +105,10 @@ compute_go_mem_limit_mb() {
       case "$protocol" in vless-argo) count=$((count + 1)) ;; otter) sidecars=$((sidecars + 1)) ;; esac
     done <<<"$inventory"
   fi
-  if [ "$(manager_env_or_setting sub 0)" = 1 ]; then sub_mb=8; fi
+  if declare -F sub_enabled >/dev/null && sub_enabled; then
+    sub_mb=8
+    if [ "$(sub_mode)" = temp ]; then count=$((count + 1)); fi
+  fi
   pool=$((total_mb - reserve - sub_mb - sidecars * 16))
   [ "$pool" -ge 24 ] || { print_err "系统及侧车预留后内存不足。"; return 1; }
   pct="${SBM_GOMEM_LIMIT_PCT:-60}"
@@ -184,7 +187,7 @@ create_systemd_units() {
   local mem_line=""
   local mem_limit gogc_line memory_high_line memory_max_line nofile_line
   local mem_high mem_max
-  mem_limit="$(go_mem_limit_value)"
+  mem_limit="$(go_mem_limit_value core)" || return 1
   if [ -n "${mem_limit}" ]; then
     mem_line="Environment=GOMEMLIMIT=${mem_limit}"
   fi
@@ -314,7 +317,7 @@ create_openrc_units() {
   local mem_limit
   mem_line=""
   gogc_line=""
-  mem_limit="$(go_mem_limit_value)"
+  mem_limit="$(go_mem_limit_value core)" || return 1
   if [ -n "${mem_limit}" ]; then
     mem_line="export GOMEMLIMIT=${mem_limit}"
   fi
@@ -418,15 +421,19 @@ argo_node_is_running() {
 }
 
 capture_service_runtime_state() {
-  local dir="$1" tag protocol port _mode
+  local dir="$1" tag protocol port _mode metadata
   mkdir -p "$dir" || return 1
   if service_is_running; then printf '1\n'; else printf '0\n'; fi >"$dir/service-active" || return 1
   : >"$dir/argo-active-tags" || return 1
+  : >"$dir/otter-active-tags" || return 1
+  metadata="$(node_meta_bulk)" || return 1
   while IFS=$'\t' read -r tag protocol port _mode; do
-    [ "$protocol" = vless-argo ] || continue
-    if argo_node_is_running "$tag"; then printf '%s\n' "$tag" >>"$dir/argo-active-tags" || return 1; fi
-  done < <(node_meta_bulk)
-  chmod 600 "$dir/service-active" "$dir/argo-active-tags"
+    case "$protocol" in
+      vless-argo) if argo_node_is_running "$tag"; then printf '%s\n' "$tag" >>"$dir/argo-active-tags" || return 1; fi ;;
+      otter) if otter_node_running "$tag"; then printf '%s\n' "$tag" >>"$dir/otter-active-tags" || return 1; fi ;;
+    esac
+  done <<<"$metadata"
+  chmod 600 "$dir/service-active" "$dir/argo-active-tags" "$dir/otter-active-tags"
 }
 
 restore_service_runtime_state() {
@@ -448,6 +455,15 @@ restore_service_runtime_state() {
     [[ "$tag" =~ ^[a-zA-Z0-9_-]+$ ]] || { rc=1; continue; }
     if ! argo_node_is_running "$tag"; then start_argo_node "$tag" || rc=1; fi
   done <"$dir/argo-active-tags"
+  # New snapshots keep Otter's exact active set; older snapshots retain legacy policy.
+  if [ -f "$dir/otter-active-tags" ]; then
+    while IFS=$'\t' read -r tag protocol port _mode; do
+      [ "$protocol" = otter ] || continue
+      if grep -Fxq -- "$tag" "$dir/otter-active-tags"; then
+        otter_start_node "$tag" || rc=1
+      else otter_stop_node "$tag" || rc=1; fi
+    done < <(node_meta_bulk)
+  fi
   return "$rc"
 }
 
@@ -537,7 +553,7 @@ stop_service() {
   else
     kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}" || return 1
   fi
-  if [ "${SBM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || true; fi
+  if [ "${SBM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || return 1; fi
   if service_is_running; then
     print_err "服务仍在运行，停止失败。"
     return 1
@@ -669,7 +685,7 @@ start_service() {
   stop_service || return 1
   socks5_whitelist_apply || { print_err "SOCKS5 白名单应用失败，服务保持停止。"; return 1; }
   local mem_limit attempt
-  mem_limit="$(go_mem_limit_value)" || return 1
+  mem_limit="$(go_mem_limit_value core)" || return 1
   if systemd_available; then
     if [ "${SBM_TEST_MODE:-0}" != 1 ]; then create_systemd_units || return 1; fi
     systemctl daemon-reload || return 1
@@ -694,9 +710,9 @@ start_service() {
     [ -z "$mem_limit" ] || env_prefix+=(GOMEMLIMIT="$mem_limit")
     if go_gc_requested; then env_prefix+=(GOGC=off); fi
     command_exists setpriv || { print_err "专用账户启动需要 util-linux setpriv。"; return 1; }
-    nohup env "${env_prefix[@]}" setpriv --reuid=singbox-manager --regid=singbox-manager --init-groups \
+    (exec_without_manager_lock env "${env_prefix[@]}" setpriv --reuid=singbox-manager --regid=singbox-manager --init-groups \
       --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs \
-      "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
+      "${SINGBOX_BIN}" run -c "${CONFIG_FILE}") >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     write_pid_file "${PID_FILE}" "$!" || return 1
   fi
   for attempt in 1 2 3; do
@@ -716,8 +732,10 @@ start_service() {
   # 启停对称：stop_service 会停掉 otter 侧车，启动成功但未同步会让 otter 节点
   # 在主服务"启动成功"后仍处于停止状态（安装/更新/恢复路径都会踩到）。
   if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
-    print_warn "部分 otter 侧车节点未能启动，请检查 otter-<tag>.service。"
+    print_err "部分 Otter 侧车未就绪，请检查 singbox-manager-otter-<tag>.service。"
+    return 1
   fi
+  return 0
 }
 
 ensure_singbox_ready() {

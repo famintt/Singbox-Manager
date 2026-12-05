@@ -22,6 +22,7 @@ assert_eq() { [ "$1" = "$2" ] || fail "$3"; }
 ACTIVE=1
 ACTIVE_TAGS=old-tunnel
 capture_service_runtime_state() {
+  : >"$1/otter-active-tags"
   printf '%s\n' "$ACTIVE" >"$1/service-active"
   printf '%s\n' "$ACTIVE_TAGS" >"$1/argo-active-tags"
 }
@@ -205,6 +206,7 @@ legacy_fixture() {
   command cp "$WORK/legacy/scripts/watchdog.sh" "$WATCHDOG_TARGET"
   # Only the service-manager boundary is local; old modules/entry/loader stay real.
   printf '\nsystemd_available() { return 0; }\nopenrc_available() { return 1; }\n' >>"$LIB_DIR/service.sh"
+  printf '\nprepare_service_permissions() { :; }\ncreate_systemd_units() { :; }\n' >>"$LIB_DIR/service.sh"
   for path in "$NODES_FILE" "$CONFIG_FILE" "$SETTING_FILE" "$SECRETS_FILE"; do printf '{}\n' >"$path"; done
   mkdir -p "$BASE_DIR/logs" "$BASE_DIR/runtime"
   : >"$BASE_DIR/.lock"; chmod 600 "$BASE_DIR/.lock"

@@ -4,6 +4,9 @@ cd "$(dirname "$0")/.."
 for file in lib/*.sh sb.sh install.sh; do bash -n "$file"; done
 bash tests/audit-resources.sh
 bash tests/upgrade-regressions.sh
+bash tests/uninstall-regressions.sh
+bash tests/permissions-regressions.sh
+bash tests/otter-regressions.sh
 bash tests/config-regressions.sh
 bash tests/runtime-transactions.sh
 bash tests/update-transactions.sh

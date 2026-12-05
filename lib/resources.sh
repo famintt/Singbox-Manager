@@ -54,7 +54,7 @@ resource_memory_snapshot() (
       done
     fi
   fi
-  if [ "$found" != 1 ] || [ "$unreadable" != 0 ]; then
+  if [ "$found" != 1 ]; then
     [ "$effective" -le 262144 ] || effective=262144
   fi
   [ "$effective" -gt 0 ] || effective=1

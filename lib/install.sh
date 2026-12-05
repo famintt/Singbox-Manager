@@ -202,7 +202,7 @@ EOF
   fi
   if [ "$failed" = 0 ]; then
     if [ -f "$txn/runtime-managed" ]; then
-      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags otter-active-tags || failed=1
     else
       tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
     fi
@@ -791,7 +791,7 @@ SBM_UNINSTALL_TABLE
 }
 
 uninstall_snapshot() {
-  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path
+  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path tag tags
   local -a paths=()
   [ ! -e "$txn" ] || { print_err "已有卸载恢复包，请先检查 $txn 后重试。"; return 1; }
   install -d -m 0700 "$txn" || return 1
@@ -801,6 +801,20 @@ uninstall_snapshot() {
   for path in "$SINGBOX_BIN" "${MTP_BIN_PATH:-/usr/local/bin/mtp}"; do
     [ ! -e "$path" ] || paths+=("${path#/}")
   done
+  if declare -F otter_service_unit >/dev/null; then
+    tags="$(iter_node_tags)" || { rm -rf -- "$txn"; return 1; }
+    while IFS= read -r tag; do
+      [ -n "$tag" ] || continue
+      [ "$(node_value "$tag" protocol)" = otter ] || continue
+      path="$(otter_service_unit "$tag")"
+      if [ -e "$path" ]; then
+        otter_unit_owned "$path" "$tag" || { rm -rf -- "$txn"; return 1; }
+        paths+=("${path#/}")
+      fi
+      path="$(otter_legacy_service_unit "$tag" 2>/dev/null || true)"
+      [ -z "$path" ] || paths+=("${path#/}")
+    done <<<"$tags"
+  fi
   if ! tar -cpf "$txn/files.tar" -C / -- "${paths[@]}" ||
      ! sha256_file "$txn/files.tar" >"$txn/files.sha256" ||
      ! capture_service_runtime_state "$txn"; then
@@ -825,7 +839,8 @@ tar -tf files.tar | awk '
   /^usr/local/etc/singbox-manager(/|$)/ || /^usr/local/lib/singbox-manager(/|$)/ ||
   /^usr/local/bin/(sbm|sing-box|mtp)$/ ||
   /^etc/systemd/system/singbox-manager(-watchdog)?.(service|timer)$/ ||
-  /^etc/init.d/singbox-manager$/ { if ($0 ~ /(^|/)..(/|$)/) bad=1; next }
+  /^etc/systemd/system/(singbox-manager-)?otter-[a-zA-Z0-9_-]+[.]service$/ ||
+  /^etc/init.d/singbox-manager$/ { if ($0 ~ /(^|\/)[.][.](\/|$)/) bad=1; next }
   {bad=1} END {exit bad}'
 tar -xpf files.tar -C /
 if [ -f crontab.present ]; then
@@ -881,6 +896,9 @@ uninstall_project() {
     release_lock
     return 1
   fi
+  if declare -F otter_remove_all >/dev/null && ! otter_remove_all; then
+    print_err "Otter 清理失败，已保留恢复包：$txn"; release_lock; return 1
+  fi
   printf 'stopped\n' >"$txn/stage" || { release_lock; return 1; }
 
   if systemd_available; then
@@ -901,7 +919,6 @@ uninstall_project() {
 
   # BUG-06：锁文件放在数据目录内，删目录前必须先释放锁，否则退出时
   # release_lock 会对着已删除的 fd 操作（fd 指向已删除 inode，锁状态不可回收）。
-  local lock_path="${LOCK_FILE}"
   # 回执存在 BASE_DIR 内：先转存到临时文件，再删目录，否则删除后"无回执"
   # 会被当成旧版安装而盲删管理员替换过的同名二进制。
   local dep_receipt_tmp="" dep_baseline_tmp=""

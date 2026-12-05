@@ -195,7 +195,7 @@ sub_machine() {
   raw="$(manager_env_or_setting sub_machine '')"
   if [ -n "$raw" ]; then
     # 与旧版相同的显式 slug 规则；已保存的旧别名继续定位原订阅。
-    raw="$(printf '%s' "$raw" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+    raw="$(printf '%s' "$raw" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
     [ -n "$raw" ] || raw=node
     printf '%s' "${raw:0:64}"; return 0
   fi
@@ -390,6 +390,7 @@ sub_http_start() {
   ensure_dir_mode "${pub}" 700
   ensure_dir_mode "${LOG_DIR}" 700
   ensure_dir_mode "${RUNTIME_DIR}" 700
+  if [ "${SBM_TEST_MODE:-0}" != 1 ] && id singbox-manager >/dev/null 2>&1; then prepare_service_permissions || return 1; fi
   # 防止目录列表泄露 token 文件名（darkhttpd 在无 index 时会列目录）
   printf 'not found\n' >"${pub}/index.html"
   chmod 600 "${pub}/index.html"
@@ -410,10 +411,10 @@ sub_http_start() {
   fi
 
   if command_exists darkhttpd; then
-    nohup darkhttpd "${pub}" --port "${port}" --addr 127.0.0.1 \
+    (exec_without_manager_lock darkhttpd "${pub}" --port "${port}" --addr 127.0.0.1) \
       >>"${log}" 2>&1 </dev/null &
   elif command_exists python3; then
-    nohup python3 -m http.server "${port}" --bind 127.0.0.1 --directory "${pub}" \
+    (exec_without_manager_lock python3 -m http.server "${port}" --bind 127.0.0.1 --directory "${pub}") \
       >>"${log}" 2>&1 </dev/null &
   else
     print_err "订阅服务需要 darkhttpd 或 python3，当前系统均不可用。"
@@ -437,6 +438,7 @@ sub_tunnel_start() {
   pid_file="$(sub_tunnel_pid_file)"
   ensure_dir_mode "${LOG_DIR}" 700
   ensure_dir_mode "${RUNTIME_DIR}" 700
+  if [ "${SBM_TEST_MODE:-0}" != 1 ] && id singbox-manager >/dev/null 2>&1; then prepare_service_permissions || return 1; fi
 
   pid="$(read_pid_file "${pid_file}" 2>/dev/null || true)"
   if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null && [ -s "$(sub_url_file)" ]; then

@@ -61,6 +61,14 @@ _NET_TUNE_APPLIED=""
 # 开发态优先读 SOURCE_ROOT（源码目录），否则读安装态 LIB_DIR。
 SBM_MODULES=(env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli)
 
+# Child services must not retain the manager's advisory lock after the command exits.
+exec_without_manager_lock() {
+  local child_lock_fd="${LOCK_FD:-}"
+  if [[ "$child_lock_fd" =~ ^[0-9]+$ ]]; then exec {child_lock_fd}>&-; fi
+  trap '' HUP
+  exec "$@"
+}
+
 sbm_module_path() {
   local m="$1"
   if [ -n "${SOURCE_ROOT:-}" ] && [ -f "${SOURCE_ROOT}/lib/${m}.sh" ]; then

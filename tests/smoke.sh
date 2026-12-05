@@ -640,7 +640,7 @@ assert_eval_true "rotate_log_file 产生轮转文件" '[ -f "${big_file}.1" ]'
 
 # --- v0.2.17：GOMEMLIMIT 计算 / DoH 域名确认 / 多源下载 ---
 assert_eval_true "compute_go_mem_limit_mb 输出正整数" 'v="$(compute_go_mem_limit_mb)"; [[ "${v}" =~ ^[0-9]+$ ]] && [ "${v}" -gt 0 ]'
-assert_eval_true "compute_go_mem_limit_mb 不低于下限" 'v="$(SBM_GOMEM_FLOOR_MB=9999 compute_go_mem_limit_mb)"; [ "${v}" = "9999" ]'
+assert_eval_true "compute_go_mem_limit_mb 不允许任意下限突破有效内存" 'v="$(SBM_GOMEM_FLOOR_MB=9999 compute_go_mem_limit_mb)"; [ "${v}" -le "$(( $(effective_memory_kb) / 1024 ))" ]'
 assert_eval_true "go_mem_limit_value 带 MiB 后缀" 'v="$(go_mem_limit_value)"; [ -z "${v}" ] || [[ "${v}" =~ ^[0-9]+MiB$ ]]'
 assert_eval_true "argo_domain_resolvable 公网域名可解析" 'argo_domain_resolvable cloudflare.com'
 # 拒绝性断言仅在 DoH 可达环境执行：双源均不可达时函数按设计 fail-open 放行
@@ -934,6 +934,7 @@ assert_eq "端到端前置证书隔离" "0" "$(find "${CERT_DIR}" -type f | wc -
 # 一键安装（auto_install）端到端模拟：stub sing-box 二进制，覆盖 6 种协议
 # ---------------------------------------------------------------------------
 STUB_BIN="${TEST_ROOT}/bin"
+setpriv() { shift 6; "$@"; }
 mkdir -p "${STUB_BIN}"
 # Use an actual executable so /proc/PID/exe identity checks remain enabled.
 # This tiny fixture never opens network ports; real core behavior is covered by accept-1.14.0.sh.
@@ -1237,7 +1238,7 @@ assert_eval_true "TOFU 分支记录摘要" 'awk "/^install_cloudflared_candidate
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
 assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.1.1 ] && [ "$b" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] && [ "$c" = latest ]'
-assert_eval_true "latest 新版本走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
+assert_eval_true "latest 新版本显式选择才走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
 assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
 assert_eval_true "latest 查询失败回退固定版本" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'

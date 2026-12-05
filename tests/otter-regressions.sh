@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Actual Linux processes, exact argv and birth identities; no host service mutation.
+set -eEuo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TEMP="$(mktemp -d)"
+declare -a CHILDREN=()
+cleanup() { local pid; for pid in "${CHILDREN[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done; rm -rf -- "$TEMP"; }
+trap cleanup EXIT
+BASE_DIR="$TEMP/state"; SBM_TEST_MODE=1
+source "$ROOT/lib/env.sh"
+source "$ROOT/lib/argo.sh"
+source "$ROOT/lib/otter.sh"
+fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+systemd_available() { return 1; }
+mkdir -p "$(otter_bin_dir)" "$(otter_node_dir own)" "$(otter_node_dir other)"
+cat >"$TEMP/stub.c" <<'C'
+#include <unistd.h>
+int main(void) { for (;;) pause(); }
+C
+cc -O2 "$TEMP/stub.c" -o "$(otter_server_bin)"
+printf config >"$(otter_node_file own server.toml)"
+printf config >"$(otter_node_file other server.toml)"
+exec {LOCK_FD}>"$TEMP/lock"
+flock "$LOCK_FD"
+managed_spawn "$(otter_node_file own pid)" "$TEMP/own.log" "$(otter_server_bin)" run --config "$(otter_node_file own server.toml)"
+read -r own birth <"$(otter_node_file own pid)"; CHILDREN+=("$own")
+managed_wait_exec "$(otter_node_file own pid)" otter_proc_matches own || fail exact_exec
+[ "$(managed_proc_birth "$own")" = "$birth" ] || fail birth
+exec {LOCK_FD}>&-
+flock -n "$TEMP/lock" true || fail inherited_lock
+"$(otter_server_bin)" run --config "$(otter_node_file other server.toml)" >"$TEMP/other.log" 2>&1 &
+other=$!; CHILDREN+=("$other")
+sleep 0.1
+! otter_proc_matches "$other" own || fail foreign_config
+sleep 60 & unrelated=$!; CHILDREN+=("$unrelated")
+printf '%s\n' "$unrelated" >"$(otter_node_file own pid)"
+otter_node_running own || fail legacy_shell_pid_adoption
+otter_stop_node own || fail own_stop
+! managed_proc_birth "$own" >/dev/null || fail own_survived
+kill -0 "$other" && kill -0 "$unrelated" || fail unrelated_stopped
+printf 'ExecStart=%s run --config %s\n' "$(otter_server_bin)" "$(otter_node_file own server.toml)" >"$TEMP/owned.service"
+otter_unit_owned "$TEMP/owned.service" own || fail owned_unit
+! otter_unit_owned "$TEMP/owned.service" other || fail foreign_unit
+[ "$(otter_unit_name own)" = singbox-manager-otter-own ] || fail namespace
+ln -s "$TEMP/owned.service" "$TEMP/link.service"
+! otter_unit_owned "$TEMP/link.service" own || fail unit_symlink
+printf 'otter-regressions: exact binary/config, stale PID adoption, birth identity, lock release, foreign process/unit and symlink isolation passed\n'
