@@ -9,6 +9,7 @@ bash tests/uninstall-regressions.sh
 bash tests/permissions-regressions.sh
 bash tests/otter-regressions.sh
 bash tests/udp-readiness-regressions.sh
+bash tests/argo-publication-regressions.sh
 bash tests/dependency-regressions.sh
 bash tests/subscription-input-regressions.sh
 python3 tests/cloudflared-regressions.py
