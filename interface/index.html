@@ -87,14 +87,6 @@
     }
     .card:hover { border-color: rgba(79,124,255,.42); }
     body.light-mode .card { background: var(--card); box-shadow: 0 2px 8px rgba(15,23,42,.05); }
-    .presets { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 12px; }
-    button.preset {
-      cursor: pointer; border-radius: 999px; font-size: 12.5px; font-weight: 500;
-      padding: 6px 13px; border: 1px solid var(--line);
-      background: var(--acc-soft); color: var(--ink); font-family: inherit;
-      transition: all .18s;
-    }
-    button.preset:hover { border-color: var(--acc); background: var(--acc); color: #fff; transform: translateY(-1px); }
     .sub-panel { border-left: 2px solid var(--acc); padding-left: 12px; margin-top: 8px; }
     .val-msg { font-size: 12.5px; color: var(--warn); margin: 6px 0 0; line-height: 1.5; }
     .val-msg.err { color: var(--err); }
@@ -241,13 +233,6 @@
       <div class="col">
       <section class="card">
         <h2>① 协议与端口 <span class="tip">填写端口即启用该协议，留空则不启用</span></h2>
-        <div class="presets" aria-label="常用场景预设">
-          <button type="button" class="preset" id="preset-minimal" data-preset="minimal">⚡ 极简推荐（Reality+HY2）</button>
-          <button type="button" class="preset" id="preset-full" data-preset="full">🚀 全家桶直连</button>
-          <button type="button" class="preset" id="preset-cdn" data-preset="cdn">☁️ CDN 中转</button>
-          <button type="button" class="preset" id="preset-argo" data-preset="argo">🚇 Argo 免端口</button>
-          <button type="button" class="preset" id="preset-mtp" data-preset="mtp">✈️ MTProxy</button>
-        </div>
 
         <h3>直连协议（可自由组合）</h3>
         <div class="pgrid">
@@ -1252,37 +1237,6 @@
       var copyBtn = $id('copy');
       if (copyBtn && !copyBtn.disabled && typeof copyBtn.click === 'function') copyBtn.click();
     }
-  });
-
-  var PRESETS = {
-    minimal: { vlrt: '2083', hypt: '11443' },
-    full: { vlrt: '2083', anypt: '5443', tupt: '10443', hypt: '11443', snpt: '24443' },
-    cdn: { 'ws-mode': 'cdn', wspt: '8443' },
-    argo: { argo: 'vlpt', argo_pt: '8001' },
-    mtp: { 'mtp-mode': 'on', mtpt: '443' }
-  };
-  document.querySelectorAll('button.preset').forEach(function (btn) {
-    btn.addEventListener('click', function () {
-      var key = btn.getAttribute('data-preset');
-      var preset = PRESETS[key];
-      if (!preset) return;
-      ['vlrt', 'snpt', 'anypt', 'tupt', 'hypt', 'otpt', 'wspt', 'argo_pt', 'socks5pt', 'mtpt'].forEach(function (id) {
-        var el = $id(id); if (el) el.value = '';
-      });
-      ['ws-mode', 'argo', 'mtp-mode', 'socks5-mode'].forEach(function (id) {
-        var el = $id(id); if (el) el.value = '';
-      });
-      Object.keys(preset).forEach(function (k) {
-        var el = $id(k); if (el) el.value = preset[k];
-      });
-      syncAll();
-      Object.keys(preset).forEach(function (k) {
-        var el = $id(k); if (el) el.value = preset[k];
-      });
-      syncAll();
-      regen();
-      showToast('已应用预设：' + btn.textContent);
-    });
   });
 
   var importToggle = $id('import-toggle');

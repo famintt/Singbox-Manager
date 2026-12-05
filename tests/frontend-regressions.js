@@ -293,19 +293,6 @@ test('machine name and shell special characters round-trip through a local stub'
   runBash(install + '\n', true); // Parse only: never fetch or execute install.sh.
 });
 
-test('scenario presets populate expected protocol fields without breaking command generation', async () => {
-  const page = loadPage();
-  await page.get('preset-minimal').emit('click');
-  assert.equal(page.get('vlrt').value, '2083');
-  assert.equal(page.get('hypt').value, '11443');
-  assert.match(page.command(), /vlrt=2083/);
-  assert.match(page.command(), /hypt=11443/);
-  await page.get('preset-argo').emit('click');
-  assert.equal(page.get('vlrt').value, '');
-  assert.equal(page.get('argo').value, 'vlpt');
-  assert.match(page.command(), /argo='vlpt'/);
-});
-
 test('command backfill parses saved shell assignments back into the form', () => {
   const page = loadPage();
   const parsed = page.api.parseBashAssignments("vlrt=2083 hypt=11443 name='HK O'\\''Reilly' sbm ins");
