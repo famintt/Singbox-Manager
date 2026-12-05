@@ -863,12 +863,25 @@ cd "$BACKUP"
 printf '%s  files.tar\n' "$(cat files.sha256)" | sha256sum -c -
 # Restore only the exact manager-owned namespace recorded by this release.
 tar -tf files.tar | awk '
-  /^usr/local/etc/singbox-manager(/|$)/ || /^usr/local/lib/singbox-manager(/|$)/ ||
-  /^usr/local/bin/(sbm|sing-box)$/ ||
-  /^etc/systemd/system/singbox-manager(-watchdog)?[.](service|timer)$/ ||
-  /^etc/systemd/system/(singbox-manager-)?otter-[a-zA-Z0-9_-]+[.]service$/ ||
-  /^etc/init.d/singbox-manager$/ { if ($0 ~ /(^|\/)[.][.](\/|$)/) bad=1; next }
-  {bad=1} END {exit bad}'
+  function allowed(path) {
+    if (path == "usr/local/etc/singbox-manager" || index(path,"usr/local/etc/singbox-manager/") == 1) return 1
+    if (path == "usr/local/lib/singbox-manager" || index(path,"usr/local/lib/singbox-manager/") == 1) return 1
+    if (path == "usr/local/bin/sbm" || path == "usr/local/bin/sing-box") return 1
+    if (path == "etc/init.d/singbox-manager") return 1
+    if (index(path,"etc/systemd/system/") == 1) {
+      unit = substr(path,length("etc/systemd/system/")+1)
+      return unit ~ /^singbox-manager(-watchdog)?[.](service|timer)$/ ||
+        unit ~ /^(singbox-manager-)?otter-[a-zA-Z0-9_-]+[.]service$/
+    }
+    return 0
+  }
+  {
+    if (!allowed($0)) bad=1
+    count=split($0,parts,"/")
+    for (i=1;i<=count;i++) if (parts[i] == "..") bad=1
+  }
+  END {exit bad}'
+
 tar -xpf files.tar -C /
 if [ -f crontab.present ]; then
   current_cron="$(crontab -l 2>/dev/null || true)"
@@ -929,11 +942,11 @@ uninstall_project() {
   printf 'stopped\n' >"$txn/stage" || { release_lock; return 1; }
 
   if systemd_available; then
-    if ! systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 ||
-       ! systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 ||
+    if ! systemctl disable "${SERVICE_NAME}.service" >/dev/null 2>&1 ||
+       ! systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 ||
        ! rm -f "${SYSTEMD_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_TIMER_FILE}" ||
        ! systemctl daemon-reload; then
-      print_err "卸载未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
+      print_err "卸载未完成，安装文件与恢复包已保留；服务可能已停止，请执行恢复命令：bash $txn/recover.sh"; release_lock; return 1
     fi
   elif openrc_available; then
     if ! rc-update del "${SERVICE_NAME}" default >/dev/null 2>&1 || ! rm -f "${OPENRC_SERVICE_FILE}"; then release_lock; return 1; fi

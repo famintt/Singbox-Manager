@@ -15,7 +15,7 @@
 | 内存与调优 | service.sh 的 compute_go_mem_limit_mb 与 tune.sh 使用有效内存；OS、订阅HTTP、Otter先预留，Go池在核心及全部Argo间分配 | 128/256/512MiB、多Argo及临时订阅隧道；不足组合失败 |
 | SB-05 / CLI/UI | interface/index.html / build.py / worker.js；默认ins、计划预览、rep独立确认、秘密遮蔽、完整复制；env.sh响应NO_COLOR及非TTY | 前端自动回归16项；浏览器/360px/键盘人工验收待整体验收记录 |
 | 更新续跑 | lib/install.sh 的 write_update_stage/read_update_stage/update_all，code_pending / code_committed_core_pending / core_pending | 代码失败重试原目标；已提交代码继续组件；恶意/无效回执拒绝；原29个KILL边界 |
-| 卸载事务 | 外部 /run/lock 锁；捕获节点枚举；停止失败保留；删除前备份及阶段回执；recover.sh校验摘要和路径白名单 | 锁/枚举/停止/回执复制/清理/删除故障、成功路径9组；生成的恢复入口在实占用锁下拒绝解包；恢复材料保留 |
+| 卸载事务 | 外部 /run/lock 锁；捕获节点枚举；停止失败保留；删除前备份及阶段回执；recover.sh校验摘要和路径白名单 | 锁/枚举/停止/systemd禁用/daemon-reload/回执复制/删除故障、成功路径12组；生成入口在实占用锁下拒绝解包，并动态验证真实checksum/awk/tar与精确活动集合恢复；恢复材料保留 |
 | 专用账户 | service.sh 的 prepare_service_permissions；专用非登录账户，root:group目录0710、配置/密钥0640、独立缓存0700；systemd与setpriv启动 | init/sanitize/reinit/subHTTP遍历权限、symlink拒绝；真实发行版行为以实机结果为准 |
 | Otter隔离 | lib/otter.sh 及 argo.sh managed_proc_*；专属unit、精确exe/config/argv、PID出生身份、就绪等待、锁FD关闭 | 真实本地C进程、过期PID迁移、保留其他进程、foreign unit拒绝、原子unit发布 |
 | 只读排障 | sb.sh doctor 不恢复未完成事务，cli_doctor 不初始化状态 | 空/损坏/待恢复目录内容、权限及mtime不变；待恢复明确返回非零 |
@@ -29,7 +29,7 @@
 
 代码更新的 .update-stage 为0600数据文件，不执行其中内容。菜单会标记未完成阶段；update_all按回执续跑代码或组件。只有组件完整成功才删除回执，不把代码成功显示为整次更新成功。
 
-卸载前生成 /var/backups/singbox-manager/uninstall-current，含文件包、SHA256、运行状态、watchdog cron及恢复脚本。恢复脚本在校验和解包前持有同一外部flock，恢复完成前保持互斥；未取得锁时不解包。停止、依赖回执保存或删除失败返回非零并保留恢复材料；按提示执行 bash /var/backups/singbox-manager/uninstall-current/recover.sh。完成后先核验恢复包再移走备份；已有恢复包会阻止直接再次卸载。系统依赖包、共享mtp与cloudflared保留，避免影响同机其他管理器；恢复包不承诺恢复包管理器状态。
+卸载前生成 /var/backups/singbox-manager/uninstall-current，含文件包、SHA256、运行状态、watchdog cron及恢复脚本。恢复脚本在校验和解包前持有同一外部flock，恢复完成前保持互斥；未取得锁时不解包。归档白名单使用无斜杠字面正则歧义的路径字符串/单元名检查，并逐段拒绝父目录穿越。生成脚本必须实际执行到解包与运行恢复，仅通过bash -n不能证明嵌入awk有效。停止、依赖回执保存或删除失败返回非零并保留恢复材料；按提示执行 bash /var/backups/singbox-manager/uninstall-current/recover.sh。完成后先核验恢复包再移走备份；已有恢复包会阻止直接再次卸载。系统依赖包、共享mtp与cloudflared保留，避免影响同机其他管理器；恢复包不承诺恢复包管理器状态。
 
 新显式sub_machine不接受空格、斜杠、控制字节或任意标点；节点显示名不受这一别名规则影响。旧已保存别名按原slug兼容，不自动重命名远端数据。默认稳定身份仍独立保存。
 
@@ -40,3 +40,9 @@ Linux原生文件系统干净检出运行 bash tests/run-upgrade-local.sh，再�
 ShellCheck仍有既存SC2015等诊断，不能表述为全绿。资源预算是Go软上限，保留本地运行矩阵和RSS/PSI/OOM观测入口；本轮夹具不证明生产吞吐提高或固定百分比内存下降。多个Go进程的运行时和本地/native开销仍需实机测量。
 
 sub_report_token/sub_read_token显式配置时分别读写；旧sub_token读写同权兼容回退仍保留并告警。服务端角色权限强制隔离属于独立Worker部署，本文不称其已强制迁移。共享Sub-Store全量写入仍需显式best-effort，存在后端无CAS时的多机并发冲突边界。
+
+## 实机恢复缺陷补验
+
+实机执行生成的recover.sh发现白名单awk的路径斜杠未转义，导致摘要校验成功后在解包前语法失败。已改为路径字符串与无路径分隔符的单元名正则，并增加实际执行生成脚本的五项用例：成功恢复、未知路径、父目录穿越、摘要损坏、运行恢复失败。成功用例执行真实tar检查/解包及实际restore_service_runtime_state，验证主服务与原Argo活动集合、恢复过程持锁和退出释放锁。故障用例不写入restored阶段。
+
+卸载systemd分支使用显式.service单元名，主服务已经停止后单独disable；禁用或daemon-reload失败返回非零，保留安装与恢复包，并说明服务可能已停止、须执行恢复脚本。失败保留和随后恢复是两个操作，不声明自动回滚。故障注入必须匹配实际参数，不能把未触发的替身判为错误码被忽略。
