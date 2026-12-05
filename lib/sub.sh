@@ -239,7 +239,7 @@ sub_content_hash() {
 
 # 上报到 sub-worker；成功时写入固定订阅链接。
 sub_report() {
-  local base token read_token machine file url header_file response_file status hash links_hash manual=unknown receipt
+  local base token read_token machine file url header_file response_file status hash links_hash manual receipt expected_hash
   base="$(sub_worker_base)" || {
     print_err "订阅后端地址无效；需要 HTTPS，HTTP loopback 须显式 sub_allow_http_loopback=1。"
     return 1
@@ -287,19 +287,18 @@ sub_report() {
   fi
 
   # Keep only the backend outcome fields, never arbitrary response text or secrets.
-  if jq -e 'type == "object" and .ok == false' "$response_file" >/dev/null 2>&1; then
-    print_err "订阅后端拒绝本次上报；HTTP 200 不代表保存成功。"
+  expected_hash="$(tr -d '[:space:]' <"$file" | sub_content_hash /dev/stdin)" || { rm -f "$header_file" "$response_file"; return 1; }
+  if ! jq -es --arg hash "$expected_hash" 'length == 1 and (.[0] | type == "object" and .ok == true and .hash == $hash and
+      (.manual | type == "boolean") and (.changed | type == "boolean") and
+      (if .changed then (.nodes | type == "number" and . >= 0 and . == floor) else true end))' "$response_file" >/dev/null 2>&1; then
+    print_err "订阅上报回执无效或内容摘要不匹配；HTTP 200 不代表保存成功。"
     rm -f "$header_file" "$response_file"
     return 1
   fi
   receipt="$(sub_dir)/report-receipt.json"
-  if jq -e 'type == "object" and .ok == true' "$response_file" >/dev/null 2>&1; then
-    jq '{ok,changed,hash,nodes,manual}' "$response_file" >"$receipt" || { rm -f "$header_file" "$response_file"; return 1; }
-    chmod 600 "$receipt"
-    manual="$(jq -r 'if .manual == true then "true" elif .manual == false then "false" else "unknown" end' "$receipt")"
-  else
-    rm -f "$receipt"
-  fi
+  jq '{ok,changed,hash,nodes,manual}' "$response_file" >"$receipt" || { rm -f "$header_file" "$response_file"; return 1; }
+  chmod 600 "$receipt"
+  manual="$(jq -r .manual "$receipt")"
   set_setting sub_report_manual "$manual" || true
   hash="$(sub_content_hash "${file}" 2>/dev/null || true)"
   links_hash="$(sub_content_hash "$(sub_links_file)" 2>/dev/null || true)"

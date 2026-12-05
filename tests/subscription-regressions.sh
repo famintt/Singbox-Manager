@@ -333,7 +333,8 @@ prepare_legacy_worker() {
   curl() {
     local response='' previous='' arg
     for arg in "$@"; do [ "$previous" != -o ] || response="$arg"; previous="$arg"; done
-    printf '%s\n' "${!#}" >>"$MOCK_CALLS"; printf '{}' >"$response"; printf 200
+    printf '%s\n' "${!#}" >>"$MOCK_CALLS"
+    jq -n --arg hash "$(tr -d '[:space:]' <"$(sub_file)" | sha256sum | awk '{print $1}')" '{ok:true,changed:false,hash:$hash,manual:false}' >"$response"; printf 200
   }
 }
 assert_worker_legacy_route() {
@@ -352,7 +353,7 @@ case_worker_manual_receipt() {
   curl() {
     local response='' previous='' arg
     for arg in "$@"; do [ "$previous" != -o ] || response="$arg"; previous="$arg"; done
-    printf '%s' '{"ok":true,"changed":true,"hash":"verified-hash","nodes":2,"manual":true,"private":"PASSWORD-SECRET"}' >"$response"; printf 200
+    jq -n --arg hash "$(tr -d '[:space:]' <"$(sub_file)" | sha256sum | awk '{print $1}')" '{ok:true,changed:true,hash:$hash,nodes:2,manual:true,private:"PASSWORD-SECRET"}' >"$response"; printf 200
   }
   sub_report >"$BASE_DIR/output" 2>&1
   eq true "$(get_setting sub_report_manual)" 'manual outcome not persisted'
@@ -373,6 +374,32 @@ case_worker_rejected_receipt() {
   reject sub_report
   eq 'old-links' "$(cat "$BASE_DIR/old-links")" 'rejection changed source'
   eq 'https://backend.invalid/sub/legacy-node/read-only' "$(cat "$(sub_url_file)")" 'rejection changed URL'
+}
+case_worker_invalid_receipts() {
+  local variant
+  for variant in html empty multiple wrong-hash manual-string missing-changed changed-without-nodes fractional-nodes; do
+    prepare_legacy_worker
+    curl() {
+      local response='' previous='' arg
+      for arg in "$@"; do [ "$previous" != -o ] || response="$arg"; previous="$arg"; done
+      case "$variant" in
+        html) printf '<html>success</html>' >"$response" ;;
+        empty) printf '{}' >"$response" ;;
+        multiple) printf '{} {}' >"$response" ;;
+        *) jq -n --arg hash "$(tr -d '[:space:]' <"$(sub_file)" | sha256sum | awk '{print $1}')" --arg variant "$variant" '
+          {ok:true,changed:false,hash:$hash,manual:false} |
+          if $variant == "wrong-hash" then .hash="bad"
+          elif $variant == "manual-string" then .manual="false"
+          elif $variant == "missing-changed" then del(.changed)
+          elif $variant == "changed-without-nodes" then .changed=true
+          elif $variant == "fractional-nodes" then .changed=true | .nodes=1.5 else . end' >"$response" ;;
+      esac
+      printf 200
+    }
+    reject sub_report
+    eq 'https://backend.invalid/sub/legacy-node/read-only' "$(cat "$(sub_url_file)")" 'invalid receipt changed URL'
+    eq '' "$(get_setting sub_report_manual '')" 'invalid receipt persisted outcome'
+  done
 }
 case_worker_cached_changed() {
   prepare_legacy_worker; sub_enabled() { return 0; }; sub_build_file() { return 0; }
@@ -467,7 +494,7 @@ case_official_target_mapping() {
   eq 'v2ray' "$(sub_target=v2ray; substore_official_target)" 'lowercase v2ray kept'
   eq 'Weird' "$(sub_target=Weird; substore_official_target)" 'unknown target passes through'
 }
-CASES=(worker_manual_receipt worker_rejected_receipt official_target_mapping worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
+CASES=(worker_invalid_receipts worker_manual_receipt worker_rejected_receipt official_target_mapping worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
 passed=0; failed=0
 for name in "${CASES[@]}"; do
   set +e
@@ -479,3 +506,4 @@ for name in "${CASES[@]}"; do
 done
 printf '%s cases passed; %s failed\n' "$passed" "$failed"
 [ "$failed" = 0 ]
+
