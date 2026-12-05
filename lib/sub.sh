@@ -190,9 +190,28 @@ sub_machine_legacy_alias() {
   set_setting sub_machine "$alias" || return 2
   printf '%s' "$alias"
 }
+# New explicit aliases are validated before storage, tunnel or report mutations.
+# Historical saved aliases retain the old slug migration behavior below.
+sub_machine_normalize_explicit() {
+  local value="$1"
+  value="${value,,}"
+  [[ "$value" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]] || return 1
+  printf '%s' "$value"
+}
+sub_machine_preflight() {
+  local normalized
+  [ -n "${sub_machine:-}" ] || return 0
+  normalized="$(sub_machine_normalize_explicit "$sub_machine")" || {
+    print_err 'sub_machine 无效：需 1–64 位 ASCII 字母、数字或连字符，首位必须为字母或数字。'
+    return 2
+  }
+  if [ "$normalized" != "$sub_machine" ]; then print_info '订阅机器 ID 已规范为小写。'; fi
+  export sub_machine="$normalized"
+}
 sub_machine() {
   local raw rc=0
-  raw="$(manager_env_or_setting sub_machine '')"
+  if [ -n "${sub_machine:-}" ]; then sub_machine_normalize_explicit "$sub_machine"; return; fi
+  raw="$(get_setting sub_machine '')" || return 1
   if [ -n "$raw" ]; then
     # 与旧版相同的显式 slug 规则；已保存的旧别名继续定位原订阅。
     raw="$(printf '%s' "$raw" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
@@ -233,6 +252,7 @@ sub_report() {
   if ! sub_token_is_split; then
     print_warn "当前仅配置了单一 sub_token（读写同权）。建议分别设置 sub_report_token/sub_read_token。"
   fi
+  sub_machine_preflight || return $?
   sub_machine_id >/dev/null || { print_err "无法保存订阅稳定机器 ID。"; return 1; }
   machine="$(sub_machine)" || return 1
   file="$(sub_file)"
@@ -489,6 +509,7 @@ sub_stop_local_processes() {
 }
 
 sub_start() {
+  sub_machine_preflight || return $?
   sub_build_file || return 1
   if [ "$(sub_mode)" = "worker" ]; then
     sub_report || return 1
@@ -564,6 +585,7 @@ sub_status() {
 
 ensure_sub() {
   sub_enabled || return 0
+  sub_machine_preflight || return $?
   # BUG-10：内容生成失败时不得上报——否则会把上一轮的旧 links.txt 当成新内容
   # 推送到 Worker（hash 未变还会静默跳过），节点增删后订阅长期不同步。
   if ! sub_build_file; then

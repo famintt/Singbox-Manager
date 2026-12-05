@@ -101,6 +101,13 @@ download() {
   else return 1; fi
 }
 
+run_bounded() {
+  local seconds="${SBM_RUNTIME_TIMEOUT:-30}"
+  [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$seconds" -le 120 ] || return 1
+  command -v timeout >/dev/null 2>&1 || return 1
+  timeout -k 2 "$seconds" "$@"
+}
+
 sha256_file() {
   local target="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -356,7 +363,7 @@ validate_project_generation() {
   # 项目文件更新不得隐式升级内核。
   grep -qx 'SINGBOX_VERSION="v1.14.0"' "$root/metadata/upstream.env" || return 1
   if [ -x "${SINGBOX_BIN:-}" ] && [ -f "${CONFIG_FILE:-}" ]; then
-    "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
+    run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
   fi
 }
 

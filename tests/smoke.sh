@@ -475,7 +475,7 @@ assert_eq "sub_mode 默认 temp" "temp" "$(unset -v sub_mode; sub_mode)"
 assert_eq "sub_mode worker" "worker" "$(sub_mode=worker; sub_mode)"
 assert_eq "sub_worker_base 补 https" "https://sub.example.com" "$(sub_domain=sub.example.com; sub_worker_base)"
 assert_eq "sub_worker_base 去尾斜杠" "https://sub.example.com" "$(sub_domain=https://sub.example.com/; sub_worker_base)"
-assert_eq "sub_machine 规范化" "my-node" "$(sub_machine='My Node!'; sub_machine)"
+assert_eq "sub_machine ASCII 大写规范化" "my-node" "$(sub_machine='My-Node'; sub_machine)"
 # SEC-01：公网静态服务只暴露 sub/public，凭据与明文链接留在私有目录
 assert_eval_true "sub 发布体位于 public 子目录" 'case "$(sub_file)" in */sub/public/*.txt) true ;; *) false ;; esac'
 assert_eval_true "sub links.txt 不在 public" 'case "$(sub_links_file)" in */sub/public/*) false ;; *) true ;; esac'
@@ -1173,8 +1173,8 @@ assert_eval_true "dependency_purge_packages 默认不动系统包" \
   'DEPENDENCY_PURGE_PACKAGES=0 dependency_purge_packages'
 assert_eval_true "卸载按回执回收核心二进制" \
   'grep -q "dependency_remove_binary core" lib/install.sh'
-assert_eval_true "卸载按回执回收 mtp" \
-  'grep -q "dependency_remove_binary mtp" lib/install.sh'
+assert_eval_true "卸载保留其他管理器可能使用的 mtp 共享入口" \
+  '! grep -q "dependency_remove_binary mtp" lib/install.sh && grep -q "保留 mtp 共享入口" lib/install.sh'
 rm -rf "${DEP_SCRATCH}" "${BASE_DIR}/dependencies.tsv" "${BASE_DIR}/dependencies.baseline"
 
 # --- 卸载前置校验 -----------------------------------------------------------

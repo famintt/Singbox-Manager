@@ -17,7 +17,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 export BASE_DIR="$TEST_ROOT/state" LIB_DIR="$TEST_ROOT/lib" SBM_TEST_MODE=1
 # shellcheck source=../lib/env.sh
 source "$ROOT_DIR/lib/env.sh"
-for module in storage settings network service node-auto node-cmd; do
+for module in io storage settings network service node-auto node-cmd; do
   # shellcheck source=/dev/null
   source "$ROOT_DIR/lib/$module.sh"
 done
@@ -260,7 +260,7 @@ LOG_DIR="$BASE_DIR/logs"
 source "$ROOT_DIR/lib/env.sh"
 sbm_load_all() {
   local module
-  for module in storage settings network service node-auto node-cmd; do source "$ROOT_DIR/lib/$module.sh"; done
+  for module in io storage settings network service node-auto node-cmd; do source "$ROOT_DIR/lib/$module.sh"; done
 }
 BOOTSTRAP
     declare -f runtime_mock

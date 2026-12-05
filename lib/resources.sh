@@ -3,12 +3,12 @@
 # memory.high is pressure information, never a hard capacity limit.
 resource_memory_snapshot() (
   local proc="${RESOURCE_PROC_ROOT:-/proc}" fs="${RESOURCE_FS_ROOT:-}" host effective pressure=0 kind=none membership=''
-  local id controllers path line left right root mount fstype opts candidate='' best=-1 dir stop value kb found=0 unreadable=0
+  local _id controllers path line left right root mount fstype opts candidate='' best=-1 dir stop value kb found=0 unreadable=0
   host="$(awk '/^MemTotal:/ {print $2; exit}' "$proc/meminfo" 2>/dev/null)" || host=''
   [[ "$host" =~ ^[1-9][0-9]*$ ]] || host=131072
   effective="$host"
   if [ -r "$proc/self/cgroup" ] && [ -r "$proc/self/mountinfo" ]; then
-    while IFS=: read -r id controllers path; do
+    while IFS=: read -r _id controllers path; do
       case ",$controllers," in
         ,,) [ "$kind" = v1 ] || { kind=v2; membership="$path"; } ;;
         *,memory,*) kind=v1; membership="$path"; break ;;

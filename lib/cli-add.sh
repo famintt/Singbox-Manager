@@ -277,7 +277,7 @@ cli_doctor() {
   fi
   if [ -x "${SINGBOX_BIN}" ] && [ -s "${CONFIG_FILE}" ]; then
     # P3：本项目只有 sing-box 内核，mihomo -t 分支是 sbm 之外的残留，永远不可达
-    if "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
+    if run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
       print_ok "配置校验通过"
     else
       print_err "配置校验失败"

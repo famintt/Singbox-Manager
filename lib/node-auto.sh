@@ -571,6 +571,8 @@ auto_install() {
   local ENV_WS_CDN_VLESS_CF_HOST ENV_WS_CDN_VLESS_CF_PT ENV_WS_CDN_VLESS_SNI
   local ENV_SOCKS5_USER ENV_SOCKS5_PASS
 
+  sub_machine_preflight || return $?
+
   if [ -x /usr/local/bin/mm ] || [ -f /usr/local/etc/mihomo-manager/settings.json ]; then
     print_warn "检测到 Mihomo Manager。sbm 与 mm 共用 cloudflared，且可能占用相同端口；建议同机只保留一套。"
   fi

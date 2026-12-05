@@ -326,7 +326,7 @@ validate_project_generation() {
   # 项目文件更新不得隐式升级内核。
   grep -qx 'SINGBOX_VERSION="v1.14.0"' "$root/metadata/upstream.env" || return 1
   if [ -x "${SINGBOX_BIN:-}" ] && [ -f "${CONFIG_FILE:-}" ]; then
-    "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
+    run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1 || return 1
   fi
 }
 
@@ -440,8 +440,8 @@ install_singbox_core() {
     rm -rf "$tmpdir"
     return 1
   fi
-  version="$("$binary" version 2>/dev/null | sed -n 's/^sing-box version \([^ ]*\).*$/\1/p' | head -n 1)"
-  if [ "$version" != "${SINGBOX_VERSION_PLAIN}" ] || { [ -s "${CONFIG_FILE}" ] && ! "$binary" check -c "${CONFIG_FILE}" >/dev/null 2>&1; }; then
+  version="$(run_bounded "$binary" version 2>/dev/null | sed -n 's/^sing-box version \([^ ]*\).*$/\1/p' | head -n 1)"
+  if [ "$version" != "${SINGBOX_VERSION_PLAIN}" ] || { [ -s "${CONFIG_FILE}" ] && ! run_bounded "$binary" check -c "${CONFIG_FILE}" >/dev/null 2>&1; }; then
     rm -rf "$tmpdir"
     print_err "sing-box 候选版本或现有配置检查失败，旧二进制未改动。"
     return 1
@@ -813,9 +813,7 @@ uninstall_snapshot() {
   for path in "$BASE_DIR" "$LIB_DIR" "$INSTALL_BIN" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE"; do
     [ ! -e "$path" ] || paths+=("${path#/}")
   done
-  for path in "$SINGBOX_BIN"; do
-    [ ! -e "$path" ] || paths+=("${path#/}")
-  done
+  [ ! -e "$SINGBOX_BIN" ] || paths+=("${SINGBOX_BIN#/}")
   if declare -F otter_service_unit >/dev/null; then
     tags="$(iter_node_tags)" || { rm -rf -- "$txn"; return 1; }
     while IFS= read -r tag; do

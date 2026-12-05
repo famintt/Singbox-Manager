@@ -425,8 +425,8 @@ EOF
     chmod 0644 "$tmp_unit" && mv -f -- "$tmp_unit" "$unit" || { rm -f -- "$tmp_unit"; return 1; }
     systemctl daemon-reload >/dev/null 2>&1 || return 1
     if systemctl enable --now "$(otter_unit_name "$tag").service" >/dev/null 2>&1; then
-      local attempt
-      for attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
+      local _attempt
+      for _attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
       otter_stop_node "$tag" || true
       return 1
     fi
@@ -438,8 +438,8 @@ EOF
   [ -z "$compat_env" ] || launch=(env "$compat_env" "${launch[@]}")
   managed_spawn "$pidfile" "$dir/server.log" "${launch[@]}" || return 1
   managed_wait_exec "$pidfile" otter_proc_matches "$tag" || return 1
-  local attempt
-  for attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
+  local _attempt
+  for _attempt in 1 2 3 4 5; do otter_node_ready "$tag" && return 0; sleep 1; done
   otter_stop_node "$tag" || true
   return 1
 }

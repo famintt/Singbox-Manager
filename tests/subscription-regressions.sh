@@ -71,7 +71,10 @@ case_machine_identity() {
   [[ "$first" =~ ^sbm-[0-9a-f]{32}$ ]] || fail 'stable ID format'
   eq "$first" "$second" 'stable ID survives repeated calls'; eq "$first" "$(get_setting sub_machine_id)" 'ID persisted'
   assert_private "$(sub_dir)/machine-id" 600
-  sub_machine='My Node!'; eq my-node "$(sub_machine)" 'explicit alias remains compatible'
+  sub_machine='My-Node'; eq my-node "$(sub_machine)" 'explicit ASCII alias normalizes lowercase'
+  sub_machine='My Node!'; reject sub_machine
+  sub_machine=''; set_setting sub_machine 'My Node!'
+  eq my-node "$(sub_machine)" 'saved legacy alias remains compatible'
   eq "$first" "$(sub_machine_id)" 'alias does not alter stable ID'
   local label
   for label in 'My Node!' 'my-node' '同名节点' "$(printf '%070d' 0)-suffix"; do

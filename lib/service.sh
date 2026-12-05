@@ -93,7 +93,7 @@ kill_pid_file() {
 }
 
 compute_go_mem_limit_mb() {
-  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct tag protocol port mode
+  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct _tag protocol _port _mode
   total_mb=$(( $(effective_memory_kb) / 1024 ))
   [ "$total_mb" -gt 0 ] || return 1
   # Reserve OS/native allocations first; divide the remaining Go budget across all tunnels.
@@ -101,7 +101,7 @@ compute_go_mem_limit_mb() {
   if [ -f "${NODES_FILE:-}" ]; then
     local inventory
     inventory="$(node_meta_bulk)" || return 1
-    while IFS=$'\t' read -r tag protocol port mode; do
+    while IFS=$'\t' read -r _tag protocol _port _mode; do
       case "$protocol" in vless-argo) count=$((count + 1)) ;; otter) sidecars=$((sidecars + 1)) ;; esac
     done <<<"$inventory"
   fi
@@ -221,7 +221,7 @@ Type=simple
 User=singbox-manager
 Group=singbox-manager
 WorkingDirectory=${BASE_DIR}
-ExecStartPre=${SINGBOX_BIN} check -c ${CONFIG_FILE}
+ExecStartPre=/usr/bin/timeout -k 2 30 ${SINGBOX_BIN} check -c ${CONFIG_FILE}
 ${mem_line}
 ${gogc_line}
 ${memory_high_line}
@@ -341,7 +341,7 @@ depend() {
 
 start_pre() {
   mkdir -p ${BASE_DIR}/logs ${RUNTIME_DIR}
-  ${SINGBOX_BIN} check -c ${CONFIG_FILE} >/dev/null
+  timeout -k 2 30 ${SINGBOX_BIN} check -c ${CONFIG_FILE} >/dev/null
   ${mem_line}
   ${gogc_line}
 }
@@ -596,7 +596,7 @@ running_singbox_pid() {
 #   - 服务未运行 → 直接完整启动。
 #   就绪自检（P3）在非测试环境于重启后执行，端口未监听时给出明确报错。
 reload_service() {
-  if ! "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
+  if ! run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
     print_err "配置校验失败，已拒绝重载（保留现有运行配置）。"
     return 1
   fi
@@ -679,7 +679,7 @@ start_service() {
   [ -x "${SINGBOX_BIN}" ] || { print_err "尚未安装 sing-box。"; return 1; }
   rotate_log_file "${BASE_DIR}/logs/sing-box.log" || true
   prepare_service_permissions || return 1
-  "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null || return 1
+  run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null || return 1
   warn_if_bindv6only
   # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
   stop_service || return 1

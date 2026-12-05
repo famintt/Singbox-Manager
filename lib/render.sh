@@ -326,7 +326,7 @@ render_config() {
     return 1
   fi
   # S4：落盘前用 sing-box 校验 tmp，失败则删除 tmp、保留旧配置并报错（fail-closed）
-  if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ] && ! "${SINGBOX_BIN}" check -c "${tmp}" >/dev/null 2>&1; then
+  if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ] && ! run_bounded "${SINGBOX_BIN}" check -c "${tmp}" >/dev/null 2>&1; then
     rm -f "${tmp}"
     print_err "sing-box check 失败，已拒绝覆盖现有配置（旧配置保留）。"
     return 1
