@@ -411,6 +411,7 @@ trap-exit|trap-err|trap-int|trap-term|trap-child)
 service-start-failure|service-nohup-dead|service-readiness|service-check)
   # This case deliberately enables readiness checks; keep the account/capability boundary local.
   prepare_service_permissions() { :; }
+  create_systemd_units() { :; }
   setpriv() { shift 6; "$@"; }
   SINGBOX_BIN="$TEST_ROOT/core"
   printf '#!/usr/bin/env bash\n[ "$1" != check ] || exit "${CHECK_RC:-0}"\n' >"$SINGBOX_BIN"

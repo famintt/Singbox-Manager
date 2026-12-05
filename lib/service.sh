@@ -303,8 +303,8 @@ WantedBy=timers.target
 EOF
 
   systemctl daemon-reload
-  systemctl enable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
-  systemctl enable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true
+  systemctl enable "${SERVICE_NAME}" >/dev/null 2>&1 || return 1
+  systemctl enable "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || return 1
 }
 
 create_openrc_units() {
@@ -671,6 +671,7 @@ start_service() {
   local mem_limit attempt
   mem_limit="$(go_mem_limit_value)" || return 1
   if systemd_available; then
+    if [ "${SBM_TEST_MODE:-0}" != 1 ]; then create_systemd_units || return 1; fi
     systemctl daemon-reload || return 1
     if ! systemctl restart "${SERVICE_NAME}" >/dev/null 2>&1 && ! systemctl start "${SERVICE_NAME}" >/dev/null 2>&1; then
       print_err "systemd 启动 sing-box 失败。"
@@ -682,6 +683,7 @@ start_service() {
     fi
     systemctl enable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true
   elif openrc_available; then
+    if [ "${SBM_TEST_MODE:-0}" != 1 ]; then create_openrc_units || return 1; fi
     if ! rc-service "${SERVICE_NAME}" restart >/dev/null 2>&1 && ! rc-service "${SERVICE_NAME}" start >/dev/null 2>&1; then
       print_err "OpenRC 启动 sing-box 失败。"
       stop_service || true

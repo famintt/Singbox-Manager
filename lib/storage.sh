@@ -33,6 +33,9 @@ init_storage() {
   ensure_file_mode "${SECRETS_FILE}" 600 "{}"$'\n'
   ensure_file_mode "${CONFIG_FILE}" 600 "{}"$'\n'
   ensure_file_mode "${SETTING_FILE}" 600 "{}"$'\n'
+  if declare -F prepare_service_permissions >/dev/null && id singbox-manager >/dev/null 2>&1; then
+    prepare_service_permissions || return 1
+  fi
 }
 
 sanitize_permissions() {

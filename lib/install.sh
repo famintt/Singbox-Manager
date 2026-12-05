@@ -790,8 +790,64 @@ SBM_UNINSTALL_TABLE
   return 0
 }
 
+uninstall_snapshot() {
+  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path
+  local -a paths=()
+  [ ! -e "$txn" ] || { print_err "已有卸载恢复包，请先检查 $txn 后重试。"; return 1; }
+  install -d -m 0700 "$txn" || return 1
+  for path in "$BASE_DIR" "$LIB_DIR" "$INSTALL_BIN" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE"; do
+    [ ! -e "$path" ] || paths+=("${path#/}")
+  done
+  for path in "$SINGBOX_BIN" "${MTP_BIN_PATH:-/usr/local/bin/mtp}"; do
+    [ ! -e "$path" ] || paths+=("${path#/}")
+  done
+  if ! tar -cpf "$txn/files.tar" -C / -- "${paths[@]}" ||
+     ! sha256_file "$txn/files.tar" >"$txn/files.sha256" ||
+     ! capture_service_runtime_state "$txn"; then
+    rm -rf -- "$txn"; return 1
+  fi
+  if command_exists crontab; then
+    if crontab -l >"$txn/crontab.before" 2>"$txn/crontab.error"; then : >"$txn/crontab.present"
+    elif grep -qi 'no crontab' "$txn/crontab.error"; then : >"$txn/crontab.absent"
+    else rm -rf -- "$txn"; return 1; fi
+  fi
+  cat >"$txn/recover.sh" <<'RECOVER'
+#!/usr/bin/env bash
+set -eEuo pipefail
+umask 077
+[ "$(id -u)" = 0 ] || exit 1
+BACKUP="$(cd "$(dirname "$0")" && pwd)"
+[ ! -L "$BACKUP" ] && [ "$(stat -c %u "$BACKUP")" = 0 ] || exit 1
+cd "$BACKUP"
+printf '%s  files.tar\n' "$(cat files.sha256)" | sha256sum -c -
+# Restore only the exact manager-owned namespace recorded by this release.
+tar -tf files.tar | awk '
+  /^usr/local/etc/singbox-manager(/|$)/ || /^usr/local/lib/singbox-manager(/|$)/ ||
+  /^usr/local/bin/(sbm|sing-box|mtp)$/ ||
+  /^etc/systemd/system/singbox-manager(-watchdog)?.(service|timer)$/ ||
+  /^etc/init.d/singbox-manager$/ { if ($0 ~ /(^|/)..(/|$)/) bad=1; next }
+  {bad=1} END {exit bad}'
+tar -xpf files.tar -C /
+if [ -f crontab.present ]; then
+  current_cron="$(crontab -l 2>/dev/null || true)"
+  { printf '%s\n' "$current_cron" | awk 'index($0,"/usr/local/etc/singbox-manager/watchdog.sh")==0';
+    awk 'index($0,"/usr/local/etc/singbox-manager/watchdog.sh")>0' crontab.before; } | crontab -
+fi
+if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then systemctl daemon-reload; fi
+export SBM_TEST_MODE=1
+source /usr/local/bin/sbm
+SBM_TEST_MODE=0
+restore_service_runtime_state "$BACKUP"
+printf 'restored\n' >"$BACKUP/stage"
+printf '已恢复卸载前文件与原服务活动状态。\n'
+RECOVER
+  chmod 0700 "$txn/recover.sh" || return 1
+  printf 'prepared\n' >"$txn/stage" || return 1
+  UNINSTALL_TRANSACTION_DIR="$txn"
+}
+
 uninstall_project() {
-  local tag
+  local tag tags txn stop_failed=0 path cron_before
   if ! confirm_yes "这将卸载 ${PROJECT_NAME}，是否继续？"; then
     print_info "已取消卸载。"
     return 1
@@ -804,37 +860,43 @@ uninstall_project() {
 
   dependency_summary || true
 
-  acquire_lock
+  acquire_lock || return 1
+  # Enumeration errors are not an empty installation. Capture before stopping anything.
+  tags="$(iter_node_tags)" || { release_lock; return 1; }
+  uninstall_snapshot || { release_lock; return 1; }
+  txn="$UNINSTALL_TRANSACTION_DIR"
   while IFS= read -r tag; do
     [ -n "${tag}" ] || continue
-    stop_argo_node "${tag}"
-  done < <(iter_node_tags)
+    stop_argo_node "${tag}" || stop_failed=1
+  done <<<"$tags"
 
   # BUG-06：卸载只能清理本实例资源。旧实现的 pkill -x darkhttpd 会顺带杀掉
   # 宿主机上其他项目（其他管理器/静态站点）的 darkhttpd，属跨实例破坏。
   # 停止失败时不得继续删除文件：状态未知时删除会留下无法解释的残留。
-  local stop_failed=0
   sub_stop || stop_failed=1
   stop_service || stop_failed=1
-  socks5_whitelist_cleanup || true
+  socks5_whitelist_cleanup || stop_failed=1
   if [ "$stop_failed" -ne 0 ]; then
     print_err "停止订阅/服务失败，已保留安装文件与配置，未执行删除。请先手工确认进程状态后重试。"
     release_lock
     return 1
   fi
+  printf 'stopped\n' >"$txn/stage" || { release_lock; return 1; }
 
   if systemd_available; then
-    systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true
-    systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 || true
-    rm -f "${SYSTEMD_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_TIMER_FILE}"
-    systemctl daemon-reload || true
+    if ! systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 ||
+       ! systemctl disable --now "${SERVICE_NAME}" >/dev/null 2>&1 ||
+       ! rm -f "${SYSTEMD_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_SERVICE_FILE}" "${SYSTEMD_WATCHDOG_TIMER_FILE}" ||
+       ! systemctl daemon-reload; then
+      print_err "卸载未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
+    fi
   elif openrc_available; then
-    rc-update del "${SERVICE_NAME}" default >/dev/null 2>&1 || true
-    rm -f "${OPENRC_SERVICE_FILE}"
+    rc-update del "${SERVICE_NAME}" default >/dev/null 2>&1 && rm -f "${OPENRC_SERVICE_FILE}" || { release_lock; return 1; }
   fi
 
   if command_exists crontab; then
-    (crontab -l 2>/dev/null | grep -Fv "${WATCHDOG_TARGET}" | grep -Fv "no crontab for" || true) | crontab -
+    cron_before="$(crontab -l 2>/dev/null)" || { [ -f "$txn/crontab.absent" ] || { release_lock; return 1; }; cron_before=''; }
+    printf '%s\n' "$cron_before" | awk -v p="$WATCHDOG_TARGET" 'index($0,p)==0' | crontab - || { release_lock; return 1; }
   fi
 
   # BUG-06：锁文件放在数据目录内，删目录前必须先释放锁，否则退出时
@@ -849,15 +911,21 @@ uninstall_project() {
   if [ -s "$(dependency_baseline_file)" ]; then
     dep_baseline_tmp="$(mktemp)" && cp -f "$(dependency_baseline_file)" "$dep_baseline_tmp" || dep_baseline_tmp=""
   fi
-  release_lock
-  rm -rf "${BASE_DIR}" "${LIB_DIR}" "${INSTALL_BIN}"
+  # The lock lives outside BASE_DIR and stays held through every removal.
+  printf 'deleting\n' >"$txn/stage" || { release_lock; return 1; }
+  if ! rm -rf "${BASE_DIR}" "${LIB_DIR}" "${INSTALL_BIN}"; then
+    print_err "卸载删除阶段失败；恢复命令：bash $txn/recover.sh"; release_lock; return 1
+  fi
   [ -z "$dep_receipt_tmp" ] || export SBM_DEPENDENCY_RECEIPT_FILE="$dep_receipt_tmp"
   [ -z "$dep_baseline_tmp" ] || export SBM_DEPENDENCY_BASELINE_FILE="$dep_baseline_tmp"
-  dependency_remove_binary core "${SINGBOX_BIN}"
-  dependency_remove_binary mtp "${MTP_BIN_PATH:-/usr/local/bin/mtp}"
-  dependency_purge_packages
+  if ! dependency_remove_binary core "${SINGBOX_BIN}" || ! dependency_remove_binary mtp "${MTP_BIN_PATH:-/usr/local/bin/mtp}"; then
+    print_err "二进制清理未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
+  fi
+  print_info "保留系统依赖包；卸载恢复包不包含发行版包管理器状态。"
   rm -f "${dep_receipt_tmp:-/nonexistent}" "${dep_baseline_tmp:-/nonexistent}" 2>/dev/null || true
-  rm -f "${lock_path}" 2>/dev/null || true
+  # Do not unlink the shared lock inode while another installer may be waiting.
+  printf 'completed\n' >"$txn/stage" || { release_lock; return 1; }
+  print_info "卸载恢复包已保留：$txn；恢复命令：bash $txn/recover.sh"
   print_info "保留 cloudflared（可能被其他项目共用）。"
   release_lock
   print_ok "项目已卸载。"

@@ -87,13 +87,14 @@ function loadPage() {
     },
   };
   const context = vm.createContext({
-    document, window: {}, URL, Uint8Array,
+    document, window: { confirm: () => context.confirmResult }, URL, Uint8Array,
     navigator: { clipboard: { writeText: async text => copied.push(text) } },
     localStorage: { getItem: () => null, setItem: () => {} },
     location: { reload: () => {} },
     btoa: text => Buffer.from(text, 'binary').toString('base64'),
     setTimeout: () => 0, clearTimeout: () => {},
   });
+  context.confirmResult = true;
   // Only expose references; no copied/reimplemented production functions. All page
   // initialization and input/change/copy/random-port handlers run unchanged.
   const source = scriptMatch[1];
@@ -105,6 +106,7 @@ function loadPage() {
   const get = id => { assert.ok(ids.has(id), `fixture missing ${id}`); return ids.get(id); };
   return {
     get, api: context.frontend, copied,
+    confirm: value => { context.confirmResult = value; },
     set: (id, value) => { get(id).value = value; },
     change: async (id, value) => { get(id).value = value; await events.emit('change'); },
     command: () => context.frontend.buildSbm(),
@@ -124,6 +126,29 @@ async function configuredPage() {
   })) page.set(id, value);
   return page;
 }
+
+test('secret preview is masked while copy retains the exact complete command', async () => {
+  const page = loadPage();
+  page.set('passwd', "secret'complex");
+  page.api.regen();
+  assert.ok(!page.get('cmd').value.includes('complex'));
+  await page.get('copy').emit('click');
+  assert.equal(page.copied[0], page.command());
+  await page.get('show-secrets').emit('click');
+  assert.equal(page.get('cmd').value, page.command());
+});
+
+test('overwrite copy requires independent confirmation including imported commands', async () => {
+  const page = loadPage();
+  page.api.applyCommandText("vlrt=2443 sbm rep");
+  page.api.regen();
+  page.confirm(false);
+  await page.get('copy').emit('click');
+  assert.equal(page.copied.length, 0);
+  page.confirm(true);
+  await page.get('copy').emit('click');
+  assert.equal(page.copied[0], page.command());
+});
 
 function absent(command, keys) {
   for (const key of keys) assert.doesNotMatch(command, new RegExp(`(?:^|\\s)${key}=`), `${key} must not be emitted`);

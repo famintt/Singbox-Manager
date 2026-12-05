@@ -11,7 +11,7 @@ if [ -z "${SBM_INSTALL_BOOTSTRAPPED:-}" ] && [ -z "${BASH_VERSION:-}" ]; then
 
   # 用不到的依赖也一并安装（sudo/unzip/vim 非本脚本必需，但便于用户在纯净系统上运维），
   # 包名全部硬编码为 alpine 官方命名，非 Alpine 发行版只提示不自动装。
-  MIN_PACKAGES="bash curl wget sudo unzip vim util-linux"
+  MIN_PACKAGES="bash curl wget util-linux coreutils"
 
   if has_cmd apk; then
     # 先更新索引再安装：纯净 Alpine 首次 apk add --no-cache 会因索引未初始化而失败，
@@ -88,16 +88,17 @@ if [ "${EUID:-$(id -u)}" -ne 0 ]; then
 fi
 
 download() {
-  local url="$1"
-  local out="$2"
+  local url="$1" out="$2" budget="${SBM_DOWNLOAD_TIMEOUT:-300}" started="$SECONDS" remaining
+  [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$budget" -le 86400 ] || return 1
+  command -v timeout >/dev/null || { echo "需要 timeout（coreutils）保证下载预算。" >&2; return 1; }
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --retry 3 --connect-timeout 10 "$url" -o "$out"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$out" "$url"
-  else
-    echo "需要安装 curl 或 wget。" >&2
-    exit 1
+    if timeout -k 2 "$budget" curl -fsSL --retry 3 --retry-max-time "$budget" --connect-timeout 10 --max-time "$budget" --speed-time 30 --speed-limit 1024 "$url" -o "$out"; then return 0; fi
   fi
+  remaining=$((budget - (SECONDS - started)))
+  [ "$remaining" -gt 0 ] || return 1
+  if command -v wget >/dev/null 2>&1; then
+    timeout -k 2 "$remaining" wget -qO "$out" --tries=3 --timeout=30 "$url"
+  else return 1; fi
 }
 
 sha256_file() {

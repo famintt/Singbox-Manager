@@ -117,14 +117,15 @@ dependency_remove_binary() {
   local dep="$1" path="$2"
   [ -n "$path" ] || return 0
   if dependency_binary_owned "$dep" "$path"; then
-    rm -f "$path" && print_info "已回收由本管理器安装的 ${dep}：${path}"
+    rm -f "$path" || return 1
+    print_info "已回收由本管理器安装的 ${dep}：${path}"
     return 0
   fi
   if dependency_binary_recorded "$dep" "$path"; then
     print_warn "保留 ${path}：与安装回执哈希不一致（已被替换或升级），未删除。"
     return 0
   fi
-  rm -f "$path" 2>/dev/null || true
+  rm -f "$path" 2>/dev/null || return 1
   return 0
 }
 
