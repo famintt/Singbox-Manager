@@ -1228,6 +1228,7 @@ assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.gith
 
 # --- cloudflared 跟随最新版通道 ---
 assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${UPSTREAM_ENV}"'
+assert_eval_true "TOFU 分支记录摘要" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q cloudflared_record_digest'
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
 assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="$(printf %s "$out" | cut -f1)"; b="$(printf %s "$out" | cut -f2)"; c="$(printf %s "$out" | cut -f3)"; [ "$a" = 2099.1.1 ] && [ "$b" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] && [ "$c" = latest ]'

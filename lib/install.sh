@@ -464,18 +464,42 @@ cloudflared_runtime_version_ok() {
 
 # 尝试安装单个 cloudflared 版本；失败只返回 1，由调用方决定回退，绝不中途退出。
 install_cloudflared_candidate() {
-  local version="$1" expected="$2" verify_mode="$3" asset="$4" tmpfile
+  local version="$1" expected="$2" verify_mode="$3" asset="$4" tmpfile arch digest
   local -a urls=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
-  [ "$verify_mode" = sha256 ] && [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256。"; return 1; }
+  if [ "$verify_mode" = tofu ]; then
+    :
+  else
+    [ "$verify_mode" = sha256 ] && [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256。"; return 1; }
+  fi
   [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("${CLOUDFLARED_MIRROR_BASE}/$asset")
   tmpfile="$(mktemp)" || return 1
-  if ! download_file_multi "$tmpfile" "${urls[@]}" || ! sha256_matches "$tmpfile" "${expected,,}" || ! cloudflared_runtime_version_ok "$tmpfile" "$version"; then
+  if ! download_file_multi "$tmpfile" "${urls[@]}"; then
     rm -f "$tmpfile"
-    print_err "cloudflared 候选摘要、可执行性或版本检查失败；旧文件未改动。"
+    print_err "cloudflared 候选下载失败；旧文件未改动。"
+    return 1
+  fi
+  if [ "$verify_mode" = tofu ]; then
+    digest="$(sha256_file "$tmpfile" 2>/dev/null || true)"
+    [[ "$digest" =~ ^[a-fA-F0-9]{64}$ ]] || { rm -f "$tmpfile"; print_err "无法计算 cloudflared 摘要；旧文件未改动。"; return 1; }
+  elif ! sha256_matches "$tmpfile" "${expected,,}"; then
+    rm -f "$tmpfile"
+    print_err "cloudflared 候选摘要校验失败；旧文件未改动。"
+    return 1
+  fi
+  if ! cloudflared_runtime_version_ok "$tmpfile" "$version"; then
+    rm -f "$tmpfile"
+    print_err "cloudflared 候选可执行性或版本检查失败；旧文件未改动。"
     return 1
   fi
   if ! install_atomic "$tmpfile" "$CLOUDFLARED_BIN" 0755; then rm -f "$tmpfile"; return 1; fi
   rm -f "$tmpfile"
+  if [ "$verify_mode" = tofu ]; then
+    arch="$(detect_arch)" || return 1
+    cloudflared_record_digest "$version" "$arch" "${digest,,}" || {
+      print_err "无法写入 cloudflared 摘要缓存（已安装但下次仍需 TOFU）。"
+    }
+    print_warn "已记录 cloudflared ${version}（${arch}）的 SHA256：${digest,,}"
+  fi
   print_ok "cloudflared 已安装到 $CLOUDFLARED_BIN（$version，SHA256）"
 }
 
