@@ -281,7 +281,7 @@ wait_for_trycloudflare_domain_verified() {
   local timeout="${2:-60}"
   local retry="${3:-1}"
   local pid="${4:-}"
-  local domain attempt
+  local domain attempt deadline
 
   for attempt in 0 1 2; do
     [ "${attempt}" -le "${retry}" ] || break
@@ -293,12 +293,18 @@ wait_for_trycloudflare_domain_verified() {
       printf '%s' "${domain}"
       return 0
     fi
-    if argo_domain_resolvable "${domain}"; then
-      printf '%s' "${domain}"
-      return 0
-    fi
-    print_warn "临时域名 ${domain} 尚未进入公共 DNS，等待发布后重试..."
-    sleep 5
+    # The requested timeout also covers publication after the URL is logged.
+    # Two immediate checks used to discard a registered tunnel after ~10s.
+    deadline=$((SECONDS + timeout))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+      [ -z "$pid" ] || kill -0 "$pid" 2>/dev/null || return 1
+      if argo_domain_resolvable "${domain}"; then
+        printf '%s' "${domain}"
+        return 0
+      fi
+      print_warn "临时域名 ${domain} 尚未进入公共 DNS，等待发布后重试..."
+      sleep 5
+    done
   done
 
   return 1

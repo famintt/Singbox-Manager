@@ -335,8 +335,9 @@ udp_port_binding_alive() {
   local port="$1"
   [[ "${port}" =~ ^[0-9]+$ ]] || return 1
   if command_exists ss; then
-    # ss 本地地址在第 5 列（$4 是 Send-Q，取错列会永远判死，watchdog 误判 UDP 假活）
-    ss -lunH 2>/dev/null | awk -v p="${port}" '$5 ~ ":" p "$" { found=1 } END { exit found ? 0 : 1 }'
+    # A single UDP family omits Netid; combined-family output includes it.
+    # Read the local endpoint in either form, never the peer wildcard.
+    ss -lunH 2>/dev/null | awk -v p="${port}" '{local_addr=($1 == "udp" || $1 == "udp6") ? $5 : $4; if (local_addr ~ ":" p "$") found=1} END { exit found ? 0 : 1 }'
     return $?
   elif command_exists netstat; then
     netstat -lun 2>/dev/null | awk -v p="${port}" '$4 ~ ":" p "$" { found=1 } END { exit found ? 0 : 1 }'

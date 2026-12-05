@@ -347,6 +347,33 @@ case_worker_cached_manual() {
   local id; id="$(sub_machine_id)"  # Prior status may already have allocated an independent ID.
   sub_report; assert_worker_legacy_route; eq "$id" "$(sub_machine_id)" 'migration replaced stable ID'
 }
+case_worker_manual_receipt() {
+  prepare_legacy_worker
+  curl() {
+    local response='' previous='' arg
+    for arg in "$@"; do [ "$previous" != -o ] || response="$arg"; previous="$arg"; done
+    printf '%s' '{"ok":true,"changed":true,"hash":"verified-hash","nodes":2,"manual":true,"private":"PASSWORD-SECRET"}' >"$response"; printf 200
+  }
+  sub_report >"$BASE_DIR/output" 2>&1
+  eq true "$(get_setting sub_report_manual)" 'manual outcome not persisted'
+  eq true "$(jq -r .manual "$(sub_dir)/report-receipt.json")" 'manual receipt missing'
+  assert_private "$(sub_dir)/report-receipt.json" 600
+  assert_no_secrets "$(sub_dir)/report-receipt.json"
+  grep -q '人工覆盖' "$BASE_DIR/output" || fail 'manual coverage warning missing'
+  grep -q '?format=links' "$BASE_DIR/output" || fail 'exact links output missing'
+  grep -q '?format=clash&otter=1&snell=all' "$BASE_DIR/output" || fail 'extended Clash output missing'
+}
+case_worker_rejected_receipt() {
+  prepare_legacy_worker
+  curl() {
+    local response='' previous='' arg
+    for arg in "$@"; do [ "$previous" != -o ] || response="$arg"; previous="$arg"; done
+    printf '%s' '{"ok":false,"manual":false}' >"$response"; printf 200
+  }
+  reject sub_report
+  eq 'old-links' "$(cat "$BASE_DIR/old-links")" 'rejection changed source'
+  eq 'https://backend.invalid/sub/legacy-node/read-only' "$(cat "$(sub_url_file)")" 'rejection changed URL'
+}
 case_worker_cached_changed() {
   prepare_legacy_worker; sub_enabled() { return 0; }; sub_build_file() { return 0; }
   ensure_sub; assert_worker_legacy_route
@@ -440,7 +467,7 @@ case_official_target_mapping() {
   eq 'v2ray' "$(sub_target=v2ray; substore_official_target)" 'lowercase v2ray kept'
   eq 'Weird' "$(sub_target=Weird; substore_official_target)" 'unknown target passes through'
 }
-CASES=(official_target_mapping worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
+CASES=(worker_manual_receipt worker_rejected_receipt official_target_mapping worker_cached_manual worker_cached_changed official_cached_manual official_cached_changed migration_unsafe_urls migration_cache_conflict migration_native_opaque migration_snapshot_proof https machine_identity machine_identity_concurrent merge_ownership scoped_snapshot schema redaction debug_permissions_retention fallback_live_old fallback_dead_and_reused fallback_contenders flock_contenders lock_failure_cleanup lock_signal_cleanup shared_default_concurrent official_success native_success official_duplicate timeout_no_replay failures_keep_state transaction_redaction native_bad_link worker_redaction)
 passed=0; failed=0
 for name in "${CASES[@]}"; do
   set +e

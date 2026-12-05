@@ -239,7 +239,7 @@ sub_content_hash() {
 
 # 上报到 sub-worker；成功时写入固定订阅链接。
 sub_report() {
-  local base token read_token machine file url header_file response_file status hash links_hash
+  local base token read_token machine file url header_file response_file status hash links_hash manual=unknown receipt
   base="$(sub_worker_base)" || {
     print_err "订阅后端地址无效；需要 HTTPS，HTTP loopback 须显式 sub_allow_http_loopback=1。"
     return 1
@@ -286,6 +286,21 @@ sub_report() {
     return 1
   fi
 
+  # Keep only the backend outcome fields, never arbitrary response text or secrets.
+  if jq -e 'type == "object" and .ok == false' "$response_file" >/dev/null 2>&1; then
+    print_err "订阅后端拒绝本次上报；HTTP 200 不代表保存成功。"
+    rm -f "$header_file" "$response_file"
+    return 1
+  fi
+  receipt="$(sub_dir)/report-receipt.json"
+  if jq -e 'type == "object" and .ok == true' "$response_file" >/dev/null 2>&1; then
+    jq '{ok,changed,hash,nodes,manual}' "$response_file" >"$receipt" || { rm -f "$header_file" "$response_file"; return 1; }
+    chmod 600 "$receipt"
+    manual="$(jq -r 'if .manual == true then "true" elif .manual == false then "false" else "unknown" end' "$receipt")"
+  else
+    rm -f "$receipt"
+  fi
+  set_setting sub_report_manual "$manual" || true
   hash="$(sub_content_hash "${file}" 2>/dev/null || true)"
   links_hash="$(sub_content_hash "$(sub_links_file)" 2>/dev/null || true)"
   # A05：订阅 URL 给客户端「读」用读 token；POST 上报仍用写 token，
@@ -300,7 +315,12 @@ sub_report() {
   set_setting "sub_links_hash" "${links_hash}" || true
   set_setting "sub_machine" "${machine}" || true
   rm -f "${header_file}" "${response_file}"
+  if [ "$manual" = true ]; then
+    print_warn "自动上报已保存；当前订阅使用人工覆盖内容，自动节点尚未对客户端生效。请在订阅后台核对人工覆盖。"
+  fi
   print_ok "订阅已上报：${url}"
+  printf '原始兼容链接：%s?format=links\n' "$url"
+  printf 'Clash（含 Otter/Snell）：%s?format=clash&otter=1&snell=all\n' "$url"
   return 0
 }
 

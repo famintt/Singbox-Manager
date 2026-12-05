@@ -33,6 +33,7 @@ resource_memory_snapshot() (
           /) path='' ;; # cgroup namespace root; mountinfo may show the host path
           *) continue ;;
         esac
+        [ -d "${fs}${mount%/}${path}" ] || { path=''; unreadable=1; }
         if [ "${#root}" -gt "$best" ]; then candidate="${fs}${mount%/}${path}"; stop="${fs}${mount%/}"; best="${#root}"; fi
       done <"$proc/self/mountinfo"
     fi
