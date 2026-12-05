@@ -115,9 +115,9 @@ compute_go_mem_limit_mb() {
   [[ "$pct" =~ ^[1-9][0-9]?$ ]] && [ "$pct" -le 85 ] || return 1
   if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100)); argo_mb=$(((pool - core_mb) / count))
   else core_mb=$pool; argo_mb=0; fi
-  [ "$core_mb" -ge 24 ] && { [ "$count" -eq 0 ] || [ "$argo_mb" -ge 16 ]; } || {
-    print_err "内存预算不足：${total_mb}MiB / ${count} 个 Argo；请减少节点。"; return 1;
-  }
+  if [ "$core_mb" -lt 24 ] || { [ "$count" -gt 0 ] && [ "$argo_mb" -lt 16 ]; }; then
+    print_err "内存预算不足：${total_mb}MiB / ${count} 个 Argo；请减少节点。"; return 1
+  fi
   case "$role" in core) printf '%s' "$core_mb" ;; argo) [ "$argo_mb" -gt 0 ] || argo_mb=16; printf '%s' "$argo_mb" ;; *) return 1 ;; esac
 }
 

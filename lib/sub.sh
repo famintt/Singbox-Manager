@@ -214,7 +214,7 @@ sub_machine() {
   raw="$(get_setting sub_machine '')" || return 1
   if [ -n "$raw" ]; then
     # 与旧版相同的显式 slug 规则；已保存的旧别名继续定位原订阅。
-    raw="$(printf '%s' "$raw" | LC_ALL=C tr 'A-Z' 'a-z' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
+    raw="$(printf '%s' "$raw" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')"
     [ -n "$raw" ] || raw=node
     printf '%s' "${raw:0:64}"; return 0
   fi

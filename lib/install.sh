@@ -936,7 +936,7 @@ uninstall_project() {
       print_err "卸载未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
     fi
   elif openrc_available; then
-    rc-update del "${SERVICE_NAME}" default >/dev/null 2>&1 && rm -f "${OPENRC_SERVICE_FILE}" || { release_lock; return 1; }
+    if ! rc-update del "${SERVICE_NAME}" default >/dev/null 2>&1 || ! rm -f "${OPENRC_SERVICE_FILE}"; then release_lock; return 1; fi
   fi
 
   if command_exists crontab; then

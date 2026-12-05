@@ -422,7 +422,7 @@ LimitNOFILE=65536
 [Install]
 WantedBy=multi-user.target
 EOF
-    chmod 0644 "$tmp_unit" && mv -f -- "$tmp_unit" "$unit" || { rm -f -- "$tmp_unit"; return 1; }
+    if ! chmod 0644 "$tmp_unit" || ! mv -f -- "$tmp_unit" "$unit"; then rm -f -- "$tmp_unit"; return 1; fi
     systemctl daemon-reload >/dev/null 2>&1 || return 1
     if systemctl enable --now "$(otter_unit_name "$tag").service" >/dev/null 2>&1; then
       local _attempt
@@ -449,7 +449,8 @@ otter_stop_node() {
   unit="$(otter_service_unit "$tag")"
   if systemd_available; then
     for unit in "$unit" "$(otter_legacy_service_unit "$tag" 2>/dev/null || true)"; do
-      [ -n "$unit" ] && [ -e "$unit" ] || continue
+      [ -n "$unit" ] || continue
+      [ -e "$unit" ] || continue
       otter_unit_owned "$unit" "$tag" || return 1
       state="$(systemctl show -p ActiveState --value "${unit##*/}" 2>/dev/null)" || return 1
       case "$state" in

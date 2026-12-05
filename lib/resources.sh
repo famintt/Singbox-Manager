@@ -21,7 +21,10 @@ resource_memory_snapshot() (
         read -r _ _ _ root mount _ <<<"$left"
         read -r fstype _ opts <<<"$right"
         if [ "$kind" = v2 ]; then [ "$fstype" = cgroup2 ] || continue
-        else [ "$fstype" = cgroup ] && [[ ",$opts," == *,memory,* ]] || continue; fi
+        else
+          [ "$fstype" = cgroup ] || continue
+          [[ ",$opts," == *,memory,* ]] || continue
+        fi
         root="$(printf '%b' "$root")"; mount="$(printf '%b' "$mount")"
         [[ "$mount" == /* && "$mount" != *$'\n'* && "$root" != *$'\n'* ]] || continue
         case "$membership" in

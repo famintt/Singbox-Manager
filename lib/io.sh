@@ -12,9 +12,11 @@ run_bounded() {
 
 download_budget_valid() {
   local budget="${SBM_DOWNLOAD_TIMEOUT:-300}" low_time="${SBM_DOWNLOAD_LOW_SPEED_TIME:-30}" low_limit="${SBM_DOWNLOAD_LOW_SPEED_LIMIT:-1024}"
-  [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$budget" -le 86400 ] &&
-    [[ "$low_time" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$low_time" -le 3600 ] &&
-    [[ "$low_limit" =~ ^[1-9][0-9]{0,8}$ ]] || { print_err "下载预算/低速阈值无效。"; return 1; }
+  if ! [[ "$budget" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$budget" -gt 86400 ] ||
+    ! [[ "$low_time" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$low_time" -gt 3600 ] ||
+    ! [[ "$low_limit" =~ ^[1-9][0-9]{0,8}$ ]]; then
+    print_err "下载预算/低速阈值无效。"; return 1
+  fi
   command_exists timeout || { print_err "缺少 timeout，无法保证下载总时限。"; return 1; }
   command_exists curl || command_exists wget || { print_err "需要 curl 或 wget。"; return 1; }
 }
