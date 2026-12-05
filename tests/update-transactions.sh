@@ -200,6 +200,8 @@ chmod 755 "$WORK/systemctl"
 legacy_fixture() {
   fixture "$1"
   command cp -a "$WORK/legacy/lib/." "$LIB_DIR/"
+  # cp -a also copies the checkout directory mode; installed libraries are private.
+  chmod 700 "$LIB_DIR"
   command cp "$WORK/legacy/metadata/upstream.env" "$UPSTREAM_ENV"
   command cp "$WORK/legacy/sb.sh" "$INSTALL_BIN"
   command cp "$WORK/legacy/mtp.sh" "$MTP_BIN_PATH"

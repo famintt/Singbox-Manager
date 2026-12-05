@@ -23,39 +23,51 @@ ensure_file_mode() {
   chmod "$mode" "$file"
 }
 
+# Never temporarily revoke a running core's access while repairing permissions.
+# Read-only CLI calls and a lock contender may overlap a systemd restart.
+service_group_permissions_active() {
+  [ "${SBM_TEST_MODE:-0}" != 1 ] &&
+    declare -F prepare_service_permissions >/dev/null && id singbox-manager >/dev/null 2>&1
+}
+
 init_storage() {
-  ensure_dir_mode "${BASE_DIR}" 700
-  ensure_dir_mode "${LIB_DIR}" 700
-  ensure_dir_mode "${CERT_DIR}" 700
-  ensure_dir_mode "${LOG_DIR}" 700
-  ensure_dir_mode "${RUNTIME_DIR}" 700
-  ensure_file_mode "${NODES_FILE}" 600 "{}"$'\n'
-  ensure_file_mode "${SECRETS_FILE}" 600 "{}"$'\n'
-  ensure_file_mode "${CONFIG_FILE}" 600 "{}"$'\n'
-  ensure_file_mode "${SETTING_FILE}" 600 "{}"$'\n'
-  if declare -F prepare_service_permissions >/dev/null && id singbox-manager >/dev/null 2>&1; then
-    prepare_service_permissions || return 1
+  local dir_mode=700 config_mode=600
+  if service_group_permissions_active; then
+    ensure_service_identity || return 1
+    dir_mode=710; config_mode=640
   fi
+  ensure_dir_mode "${BASE_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${LIB_DIR}" 700 || return 1
+  ensure_dir_mode "${CERT_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${LOG_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${RUNTIME_DIR}" "$dir_mode" || return 1
+  ensure_file_mode "${NODES_FILE}" 600 "{}"$'\n' || return 1
+  ensure_file_mode "${SECRETS_FILE}" 600 "{}"$'\n' || return 1
+  ensure_file_mode "${CONFIG_FILE}" "$config_mode" "{}"$'\n' || return 1
+  ensure_file_mode "${SETTING_FILE}" 600 "{}"$'\n' || return 1
+  if service_group_permissions_active; then prepare_service_permissions || return 1; fi
 }
 
 sanitize_permissions() {
-  ensure_dir_mode "${BASE_DIR}" 700
-  ensure_dir_mode "${LIB_DIR}" 700
-  ensure_dir_mode "${CERT_DIR}" 700
-  ensure_dir_mode "${LOG_DIR}" 700
-  ensure_dir_mode "${RUNTIME_DIR}" 700
-
-  [ -f "${NODES_FILE}" ] && chmod 600 "${NODES_FILE}"
-  [ -f "${SECRETS_FILE}" ] && chmod 600 "${SECRETS_FILE}"
-  [ -f "${CONFIG_FILE}" ] && chmod 600 "${CONFIG_FILE}"
-  [ -f "${SETTING_FILE}" ] && chmod 600 "${SETTING_FILE}"
-
-  find "${CERT_DIR}" -type f -name '*.key' -exec chmod 600 {} \; 2>/dev/null || true
-  find "${CERT_DIR}" -type f -name '*.crt' -exec chmod 600 {} \; 2>/dev/null || true
-  find "${RUNTIME_DIR}" -type f -exec chmod 600 {} \; 2>/dev/null || true
-  if declare -F prepare_service_permissions >/dev/null && id singbox-manager >/dev/null 2>&1; then
-    prepare_service_permissions || return 1
+  local dir_mode=700 config_mode=600 cert_mode=600
+  if service_group_permissions_active; then
+    ensure_service_identity || return 1
+    dir_mode=710; config_mode=640; cert_mode=640
   fi
+  ensure_dir_mode "${BASE_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${LIB_DIR}" 700 || return 1
+  ensure_dir_mode "${CERT_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${LOG_DIR}" "$dir_mode" || return 1
+  ensure_dir_mode "${RUNTIME_DIR}" "$dir_mode" || return 1
+
+  [ ! -f "${NODES_FILE}" ] || chmod 600 "${NODES_FILE}" || return 1
+  [ ! -f "${SECRETS_FILE}" ] || chmod 600 "${SECRETS_FILE}" || return 1
+  [ ! -f "${CONFIG_FILE}" ] || chmod "$config_mode" "${CONFIG_FILE}" || return 1
+  [ ! -f "${SETTING_FILE}" ] || chmod 600 "${SETTING_FILE}" || return 1
+
+  find "${CERT_DIR}" -type f \( -name '*.key' -o -name '*.crt' \) -exec chmod "$cert_mode" {} \; || return 1
+  find "${RUNTIME_DIR}" -type f -exec chmod 600 {} \; || return 1
+  if service_group_permissions_active; then prepare_service_permissions || return 1; fi
 }
 
 # mkdir fallback records boot id and /proc start time; age is never ownership proof.
@@ -133,13 +145,15 @@ reclaim_dead_fallback_lock() {
 }
 
 try_acquire_lock() {
-  if [ "${LOCK_FILE}" = /run/lock/singbox-manager.lock ]; then
-    install -d -m 0755 /run/lock || return 1
-  fi
-  init_storage || return 1
   if [ "${LOCK_HELD:-false}" = true ]; then
     lock_owned_by_self
     return $?
+  fi
+  if [ "${LOCK_FILE}" = /run/lock/singbox-manager.lock ]; then
+    install -d -m 0755 /run/lock || return 1
+  else
+    # Custom/test lock paths may not exist yet; never reset an existing parent's mode.
+    mkdir -p -- "${LOCK_FILE%/*}" || return 1
   fi
   if command_exists flock; then
     exec {LOCK_FD}>"${LOCK_FILE}" || return 1
@@ -153,6 +167,7 @@ try_acquire_lock() {
   fi
   LOCK_OWNER_PID="${BASHPID}"
   LOCK_HELD=true
+  if ! init_storage; then release_lock; return 1; fi
 }
 
 acquire_lock() {

@@ -420,12 +420,12 @@ write_metrics_line() {
 
 require_root
 require_bash4
-init_storage
-sanitize_permissions
+# A contender must not touch service permissions before the lock is acquired.
 # 拿不到锁说明另一实例正在工作：静默跳过本轮，不报错
 if ! try_acquire_lock; then
   exit 0
 fi
+sanitize_permissions
 # Recovery owns the lock and must finish before any consumer reads or recreates runtime state.
 if ! recover_pending_transactions; then
   print_err "事务恢复未完成，本轮 watchdog 已停止；恢复标记保留。"
