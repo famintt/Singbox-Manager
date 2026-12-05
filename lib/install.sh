@@ -621,6 +621,16 @@ write_update_stage() {
   fi
 }
 
+read_update_stage() {
+  local file="${BASE_DIR}/.update-stage" stage version
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  stage="$(sed -n 's/^stage=//p' "$file")" || return 1
+  version="$(sed -n 's/^version=//p' "$file")" || return 1
+  case "$stage" in code_pending|code_committed_core_pending|core_pending) ;; *) return 1 ;; esac
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s|%s\n' "$stage" "$version"
+}
+
 update_script() {
   local latest_tag="${1:-${SBM_UPDATE_VERSION:-}}" refs
   # 常规 git 协议发现 tag；无 git 时必须显式指定，绝不调用发布 API。
@@ -671,15 +681,20 @@ latest_release_tag() {
 }
 
 update_all() {
-  local latest="" cli=""
+  local latest="" cli="" receipt stage target
   cli="$(command -v sbm 2>/dev/null || true)"
   [ -n "$cli" ] || cli="/usr/local/bin/sbm"
   if [ -f "${BASE_DIR}/.update-stage" ]; then
-    print_warn "检测到未完成的代码/组件升级，先继续当前已安装代码的组件阶段。"
-    install_core || return 1
-    return 0
+    receipt="$(read_update_stage)" || { print_err "升级回执无效，请检查 .update-stage。"; return 1; }
+    IFS='|' read -r stage target <<<"$receipt"
+    if [ "$stage" != code_pending ] || [ "$target" = "v${SCRIPT_VERSION}" ]; then
+      print_warn "检测到未完成的组件升级，继续当前已安装代码的组件阶段。"
+      install_core || return 1
+      return 0
+    fi
+    latest="$target"
   fi
-  latest="$(latest_release_tag 2>/dev/null || true)"
+  [ -n "$latest" ] || latest="$(latest_release_tag 2>/dev/null || true)"
   if [ -n "$latest" ] && [ "$latest" != "v${SCRIPT_VERSION}" ]; then
     print_info "发现项目新版本 ${latest}（当前 v${SCRIPT_VERSION}），先更新项目文件…"
     acquire_lock || return 1
@@ -798,7 +813,7 @@ uninstall_snapshot() {
   for path in "$BASE_DIR" "$LIB_DIR" "$INSTALL_BIN" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE"; do
     [ ! -e "$path" ] || paths+=("${path#/}")
   done
-  for path in "$SINGBOX_BIN" "${MTP_BIN_PATH:-/usr/local/bin/mtp}"; do
+  for path in "$SINGBOX_BIN"; do
     [ ! -e "$path" ] || paths+=("${path#/}")
   done
   if declare -F otter_service_unit >/dev/null; then
@@ -935,7 +950,7 @@ uninstall_project() {
   fi
   [ -z "$dep_receipt_tmp" ] || export SBM_DEPENDENCY_RECEIPT_FILE="$dep_receipt_tmp"
   [ -z "$dep_baseline_tmp" ] || export SBM_DEPENDENCY_BASELINE_FILE="$dep_baseline_tmp"
-  if ! dependency_remove_binary core "${SINGBOX_BIN}" || ! dependency_remove_binary mtp "${MTP_BIN_PATH:-/usr/local/bin/mtp}"; then
+  if ! dependency_remove_binary core "${SINGBOX_BIN}"; then
     print_err "二进制清理未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
   fi
   print_info "保留系统依赖包；卸载恢复包不包含发行版包管理器状态。"
@@ -944,6 +959,7 @@ uninstall_project() {
   printf 'completed\n' >"$txn/stage" || { release_lock; return 1; }
   print_info "卸载恢复包已保留：$txn；恢复命令：bash $txn/recover.sh"
   print_info "保留 cloudflared（可能被其他项目共用）。"
+  print_info "保留 mtp 共享入口（可能被其他管理器使用）。"
   release_lock
   print_ok "项目已卸载。"
   return 0

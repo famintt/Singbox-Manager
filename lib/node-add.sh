@@ -262,6 +262,7 @@ add_snell() {
 
 add_vless_argo() {
   local tag port name uuid preferred_domain ws_path argo_mode argo_token endpoint_domain node_json secret_json
+  ensure_argo_dependency || return 1
   ensure_singbox_ready
   tag="$(generate_tag "vless-argo")"
   port="$(prompt_port 8001)"

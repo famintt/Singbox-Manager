@@ -524,6 +524,13 @@ stop_argo_node() {
 # 统一补 GOMEMLIMIT 与 --edge-ip-version，避免三处各写一遍导致参数漂移
 # （历史事故：watchdog 拉起时漏了 edge-ip 参数，双栈机重新回落到不通的 IPv6 边缘）。
 # 调用方通过 CLOUDFLARED_LAST_PID 取子进程 PID。
+ensure_argo_dependency() {
+  [ -x "${CLOUDFLARED_BIN}" ] && return 0
+  acquire_lock || return 1
+  if ! install_cloudflared_bin; then release_lock; return 1; fi
+  release_lock
+}
+
 launch_cloudflared() {
   local log_file="$1"
   shift

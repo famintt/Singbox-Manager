@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -eEuo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TEMP="$(mktemp -d)"
+trap 'rm -rf -- "$TEMP"' EXIT
+BASE_DIR="$TEMP/state"; LIB_DIR="$TEMP/lib"; CLOUDFLARED_BIN="$TEMP/cloudflared"; SBM_TEST_MODE=1
+source "$ROOT/sb.sh"
+fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
+init_storage
+printf old >"$TEMP/original"
+acquire_lock() { printf lock >>"$TEMP/events"; }
+release_lock() { printf release >>"$TEMP/events"; }
+auto_has_node_env() { return 0; }
+auto_collect_specs() { printf 'vless-argo 18080\n'; }
+auto_argo_requested() { return 0; }
+ensure_singbox_ready() { touch "$TEMP/core-touched"; }
+backup_state() { touch "$TEMP/snapshot-touched"; return 1; }
+install_cloudflared_bin() { printf download >>"$TEMP/events"; return 1; }
+if auto_install ins; then fail failed_download_accepted; fi
+[ ! -e "$TEMP/core-touched" ] && [ ! -e "$TEMP/snapshot-touched" ] || fail late_dependency
+[ "$(cat "$TEMP/events")" = lockdownloadrelease ] || fail lock_cleanup
+install_cloudflared_bin() { printf '#!/bin/sh\nexit 0\n' >"$CLOUDFLARED_BIN"; chmod 0755 "$CLOUDFLARED_BIN"; }
+ensure_argo_dependency || fail install
+install_cloudflared_bin() { fail unnecessary_reinstall; }
+ensure_argo_dependency || fail installed_dependency
+printf 'dependency-regressions: first-use Argo failure precedes core/snapshot mutations, lock released, existing binary retained\n'

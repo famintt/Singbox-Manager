@@ -934,8 +934,15 @@ assert_eq "端到端前置证书隔离" "0" "$(find "${CERT_DIR}" -type f | wc -
 # 一键安装（auto_install）端到端模拟：stub sing-box 二进制，覆盖 6 种协议
 # ---------------------------------------------------------------------------
 STUB_BIN="${TEST_ROOT}/bin"
-setpriv() { shift 6; "$@"; }
 mkdir -p "${STUB_BIN}"
+# env executes an external command; a shell-function replacement is insufficient.
+cat >"${STUB_BIN}/setpriv" <<'SETPRIV'
+#!/usr/bin/env bash
+shift 6
+exec "$@"
+SETPRIV
+chmod 0755 "${STUB_BIN}/setpriv"
+export PATH="${STUB_BIN}:$PATH" auto_fw=0
 # Use an actual executable so /proc/PID/exe identity checks remain enabled.
 # This tiny fixture never opens network ports; real core behavior is covered by accept-1.14.0.sh.
 if ! command -v cc >/dev/null 2>&1; then

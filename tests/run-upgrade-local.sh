@@ -7,6 +7,9 @@ bash tests/upgrade-regressions.sh
 bash tests/uninstall-regressions.sh
 bash tests/permissions-regressions.sh
 bash tests/otter-regressions.sh
+bash tests/dependency-regressions.sh
+python3 tests/cloudflared-regressions.py
+bash tests/admin-regressions.sh
 bash tests/config-regressions.sh
 bash tests/runtime-transactions.sh
 bash tests/update-transactions.sh

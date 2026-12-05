@@ -596,6 +596,8 @@ auto_install() {
     exit 1
   fi
 
+  # Resolve first-use tunnel dependencies before snapshotting or restarting services.
+  if auto_argo_requested; then ensure_argo_dependency || return 1; fi
   ensure_singbox_ready
   # 已有安装时 ensure_singbox_ready 不会重跑 install_core；每次 rep/ins 都补应用一次
   # 网络调优，保证升级到固定 BBR+fq 参数后无需手动进菜单。刚走完 install_core
