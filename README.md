@@ -4,11 +4,11 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
-## v2.2.1 cloudflared 跟随最新版时的解析修复
+## v2.2.2 cloudflared 跟随最新版时的解析修复
 
-- `cloudflared_resolve_target` 的输出改为 TAB 分隔三段（`版本\t摘要\t模式`）。
+- `cloudflared_resolve_target` 的输出改为以 `|` 分隔三段：`版本|摘要|模式`。
   此前用空格分隔，新版本没有缓存摘要时中间字段为空，Bash 的 `read` 会把连续空格折叠，导致 `模式` 被读进 `摘要`、`模式` 变空，首次安装直接校验失败。
-- 读取端统一 `IFS=$'\t' read -r version expected mode`，并校验 `mode` 非空。
+- 读取端统一 `IFS='|' read -r version expected mode`，并校验 `mode` 非空。
 - 冒烟测试改为按字段断言，覆盖「空摘要不丢字段」场景。
 
 ## v2.1.11 菜单合并：安装/更新一步到位
