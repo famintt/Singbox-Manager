@@ -693,6 +693,7 @@ sub_report_substore_shared() {
   sub_report_substore_upload "$name" 1
 }
 sub_report_substore() (
+  sub_machine_preflight || return $?
   sub_report_lock_acquire || return 1
   trap 'sub_report_lock_release' EXIT
   trap 'exit 130' INT

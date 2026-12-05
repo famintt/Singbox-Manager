@@ -17,6 +17,7 @@ sub_worker_token() { printf synthetic-write; }
 sub_token_is_split() { return 0; }
 sub_machine_id() { touch "$TEMP/identity-called"; return 1; }
 sub_enabled() { return 0; }
+sub_report_lock_acquire() { touch "$TEMP/report-lock-called"; return 1; }
 for invalid in 'My Node!' 'route/path' '-start' '机器名' $'node\n' "$(printf '%065d' 0)"; do
   sub_machine="$invalid"
   if auto_install ins; then fail invalid_installer_accepted; fi
@@ -27,6 +28,8 @@ for invalid in 'My Node!' 'route/path' '-start' '机器名' $'node\n' "$(printf 
   [ ! -e "$TEMP/build-called" ] || fail invalid_ensure_built_content
   if sub_report; then fail invalid_report_accepted; fi
   [ ! -e "$TEMP/identity-called" ] || fail invalid_report_allocated_identity
+  if sub_report_substore; then fail invalid_substore_accepted; fi
+  [ ! -e "$TEMP/report-lock-called" ] || fail invalid_substore_created_lock
 done
 sub_machine=Node-01-East
 if (auto_install ins); then fail specs_failure_accepted; fi

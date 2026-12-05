@@ -17,7 +17,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 export BASE_DIR="$TEST_ROOT/state" LIB_DIR="$TEST_ROOT/lib" SBM_TEST_MODE=1
 # shellcheck source=../lib/env.sh
 source "$ROOT_DIR/lib/env.sh"
-for module in io storage settings network service node-auto node-cmd; do
+for module in io storage settings network argo otter resources service sub node-auto node-cmd; do
   # shellcheck source=/dev/null
   source "$ROOT_DIR/lib/$module.sh"
 done
@@ -412,7 +412,10 @@ service-start-failure|service-nohup-dead|service-readiness|service-check)
   # This case deliberately enables readiness checks; keep the account/capability boundary local.
   prepare_service_permissions() { :; }
   create_systemd_units() { :; }
-  setpriv() { shift 6; "$@"; }
+  mkdir -p "$TEST_ROOT/bin"
+  printf '#!/usr/bin/env bash\nshift 6\nexec "$@"\n' >"$TEST_ROOT/bin/setpriv"
+  chmod 0755 "$TEST_ROOT/bin/setpriv"
+  export PATH="$TEST_ROOT/bin:$PATH"
   SINGBOX_BIN="$TEST_ROOT/core"
   printf '#!/usr/bin/env bash\n[ "$1" != check ] || exit "${CHECK_RC:-0}"\n' >"$SINGBOX_BIN"
   chmod +x "$SINGBOX_BIN"
