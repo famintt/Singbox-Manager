@@ -43,7 +43,7 @@ pkg_install() {
 }
 
 required_commands() {
-  printf '%s\n' stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum
+  printf '%s\n' timeout stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum
   if systemd_available; then
     printf '%s\n' systemctl
   elif openrc_available; then
@@ -101,7 +101,7 @@ ensure_binary_runs() {
   local label="$2"
   shift 2
 
-  if "$binary" "$@" >/dev/null 2>&1; then
+  if run_bounded "$binary" "$@" >/dev/null 2>&1; then
     return 0
   fi
 
@@ -111,7 +111,7 @@ ensure_binary_runs() {
     apk add --no-cache gcompat >/dev/null 2>&1
   fi
 
-  if ! "$binary" "$@" >/dev/null 2>&1; then
+  if ! run_bounded "$binary" "$@" >/dev/null 2>&1; then
     print_err "${label} 候选文件在当前系统无法运行。"
     return 1
   fi
@@ -457,7 +457,10 @@ cloudflared_runtime_version_ok() {
   local expected="$2"
   local actual output
   chmod 0755 "${file}" 2>/dev/null || return 1
-  output="$("${file}" version 2>/dev/null)" || return 1
+  local deadline="${CLOUDFLARED_RUNTIME_TIMEOUT:-20}"
+  [[ "$deadline" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$deadline" -le 120 ] || return 1
+  command_exists timeout || { print_err 'timeout is required for candidate checks.'; return 1; }
+  output="$(timeout -k 2 "$deadline" "${file}" version 2>/dev/null)" || return 1
   actual="$(printf '%s\n' "$output" | sed -n 's/^cloudflared version \([0-9][0-9][0-9][0-9]\.[0-9][0-9]*\.[0-9][0-9]*\).*$/\1/p' | head -n 1)"
   [ "${actual}" = "${expected}" ]
 }
@@ -468,7 +471,7 @@ install_cloudflared_candidate() {
   local -a urls=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
   case "$verify_mode" in
     tofu)
-      [ "${CLOUDFLARED_ALLOW_TOFU:-1}" = 1 ] || { print_err "cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。"; return 1; }
+      [ "${CLOUDFLARED_ALLOW_TOFU:-0}" = 1 ] || { print_err "cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。"; return 1; }
       ;;
     pin|latest|sha256)
       [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256（模式 ${verify_mode}）。"; return 1; }
@@ -498,15 +501,15 @@ install_cloudflared_candidate() {
     print_err "cloudflared 候选可执行性或版本检查失败；旧文件未改动。"
     return 1
   fi
+  if [ "$verify_mode" = tofu ]; then
+    arch="$(detect_arch)" || { rm -f "$tmpfile"; return 1; }
+    if ! cloudflared_record_digest "$version" "$arch" "${digest,,}"; then
+      print_err 'Could not record TOFU observation; old binary retained.'
+      rm -f "$tmpfile"; return 1
+    fi
+  fi
   if ! install_atomic "$tmpfile" "$CLOUDFLARED_BIN" 0755; then rm -f "$tmpfile"; return 1; fi
   rm -f "$tmpfile"
-  if [ "$verify_mode" = tofu ]; then
-    arch="$(detect_arch)" || return 1
-    cloudflared_record_digest "$version" "$arch" "${digest,,}" || {
-      print_err "无法写入 cloudflared 摘要缓存（已安装但下次仍需 TOFU）。"
-    }
-    print_warn "已记录 cloudflared ${version}（${arch}）的 SHA256：${digest,,}"
-  fi
   print_ok "cloudflared 已安装到 $CLOUDFLARED_BIN（$version，SHA256）"
 }
 
@@ -518,6 +521,10 @@ cloudflared_resolve_target() {
   version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
   expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
   [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  case "${CLOUDFLARED_CHANNEL:-pin}" in
+    pin|latest) ;;
+    *) print_err 'Invalid cloudflared channel.'; return 1 ;;
+  esac
   if [ "${CLOUDFLARED_CHANNEL:-pin}" != "latest" ]; then
     printf '%s|%s|pin\n' "$version" "$expected"
     return 0
@@ -537,7 +544,12 @@ cloudflared_resolve_target() {
     printf '%s|%s|latest\n' "$latest" "$cached"
     return 0
   fi
-  printf '%s|%s|tofu\n' "$latest" ""
+  if [ "${CLOUDFLARED_ALLOW_TOFU:-0}" = 1 ]; then
+    printf '%s|%s|tofu\n' "$latest" ""
+  else
+    print_warn 'No trusted latest digest; using the pinned version.'
+    printf '%s|%s|pin\n' "$version" "$expected"
+  fi
 }
 
 install_cloudflared_bin() {
@@ -584,6 +596,7 @@ install_core() {
   acquire_lock || return 1
   ensure_dependencies || { release_lock; return 1; }
   init_storage || { release_lock; return 1; }
+  write_update_stage core_pending "v${SCRIPT_VERSION}" || { release_lock; return 1; }
   recover_script_update_transaction || { release_lock; return 1; }
   begin_script_update_transaction || { release_lock; return 1; }
   if ! install_core_apply || ! commit_script_update_transaction; then
@@ -592,7 +605,20 @@ install_core() {
     return 1
   fi
   apply_network_tune || print_warn "服务已安装，但系统调优失败。"
+  rm -f -- "${BASE_DIR}/.update-stage" || { release_lock; return 1; }
   release_lock
+}
+
+# A receipt is data, never shell code. It survives code commits and core rollbacks.
+write_update_stage() {
+  local stage="$1" version="$2" tmp
+  case "$stage" in code_pending|code_committed_core_pending|core_pending) ;; *) return 1 ;; esac
+  [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  tmp="$(mktemp "${BASE_DIR}/.update-stage.XXXXXX")" || return 1
+  if ! printf 'stage=%s\nversion=%s\ntime=%s\n' "$stage" "$version" "$(date -u +%FT%TZ)" >"$tmp" ||
+     ! chmod 0600 "$tmp" || ! mv -f -- "$tmp" "${BASE_DIR}/.update-stage"; then
+    rm -f -- "$tmp"; return 1
+  fi
 }
 
 update_script() {
@@ -648,11 +674,22 @@ update_all() {
   local latest="" cli=""
   cli="$(command -v sbm 2>/dev/null || true)"
   [ -n "$cli" ] || cli="/usr/local/bin/sbm"
+  if [ -f "${BASE_DIR}/.update-stage" ]; then
+    print_warn "检测到未完成的代码/组件升级，先继续当前已安装代码的组件阶段。"
+    install_core || return 1
+    return 0
+  fi
   latest="$(latest_release_tag 2>/dev/null || true)"
   if [ -n "$latest" ] && [ "$latest" != "v${SCRIPT_VERSION}" ]; then
     print_info "发现项目新版本 ${latest}（当前 v${SCRIPT_VERSION}），先更新项目文件…"
+    acquire_lock || return 1
+    write_update_stage code_pending "$latest" || { release_lock; return 1; }
+    release_lock
     # 子 shell 隔离：update_script 失败路径会直接退出，不应带走菜单。
     if ( update_script "$latest" ); then
+      acquire_lock || return 1
+      write_update_stage code_committed_core_pending "$latest" || { release_lock; return 1; }
+      release_lock
       print_ok "项目文件已更新到 ${latest}，重新载入后继续安装组件…"
       if ! MANAGER_CHAIN_UPDATE=1 "$cli" core; then
         print_err "组件安装未完成；代码已是 ${latest}，请重新执行 sbm 后选择 1 继续。"
@@ -735,7 +772,7 @@ LIB_DIR|/usr/local/lib/singbox-manager|root
 INSTALL_BIN|/usr/local/bin/sbm|root
 SINGBOX_BIN|/usr/local/bin/sing-box|root
 MTP_BIN_PATH|/usr/local/bin/mtp|root
-LOCK_FILE|/usr/local/etc/singbox-manager/.lock|root
+LOCK_FILE|/run/lock/singbox-manager.lock|root
 WATCHDOG_TARGET|/usr/local/etc/singbox-manager/watchdog.sh|root
 SYSTEMD_SERVICE_FILE|/etc/systemd/system/singbox-manager.service|root
 SYSTEMD_WATCHDOG_SERVICE_FILE|/etc/systemd/system/singbox-manager-watchdog.service|root

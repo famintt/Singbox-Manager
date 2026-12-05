@@ -7,7 +7,7 @@ set -eEuo pipefail
 umask 077
 
 PROJECT_NAME="Singbox 管理器"
-SCRIPT_VERSION="2.2.3"
+SCRIPT_VERSION="2.3.0"
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
 
@@ -59,13 +59,22 @@ fi
 require_bash4
 setup_common_traps
 
+# 只读诊断不初始化状态，也不隐式恢复事务。
+if [ "${1:-}" = doctor ]; then
+  SBM_READ_ONLY=1
+  if [ -f "${BASE_DIR}/.script-update/ready" ] || [ -f "${BASE_DIR}/.auto-transaction/ready" ]; then
+    print_err "存在未完成事务；只读诊断未执行恢复。请先用 sbm core 恢复后重试。"
+    exit 1
+  fi
+fi
+
 # 职责模块（lib/*.sh）：开发态先找 SCRIPT_DIR/lib，安装态回退 LIB_DIR（顺序见 SBM_MODULES）
 if ! sbm_load_all; then
   exit 1
 fi
 
 # 未完成事务必须先持锁恢复；恢复失败时不进入任何命令。
-if ! recover_pending_transactions; then
+if [ "${SBM_READ_ONLY:-0}" != 1 ] && ! recover_pending_transactions; then
   exit 1
 fi
 

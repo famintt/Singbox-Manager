@@ -50,6 +50,9 @@ sanitize_permissions() {
   find "${CERT_DIR}" -type f -name '*.key' -exec chmod 600 {} \; 2>/dev/null || true
   find "${CERT_DIR}" -type f -name '*.crt' -exec chmod 600 {} \; 2>/dev/null || true
   find "${RUNTIME_DIR}" -type f -exec chmod 600 {} \; 2>/dev/null || true
+  if declare -F prepare_service_permissions >/dev/null && id singbox-manager >/dev/null 2>&1; then
+    prepare_service_permissions || return 1
+  fi
 }
 
 # mkdir fallback records boot id and /proc start time; age is never ownership proof.
@@ -127,6 +130,9 @@ reclaim_dead_fallback_lock() {
 }
 
 try_acquire_lock() {
+  if [ "${LOCK_FILE}" = /run/lock/singbox-manager.lock ]; then
+    install -d -m 0755 /run/lock || return 1
+  fi
   init_storage || return 1
   if [ "${LOCK_HELD:-false}" = true ]; then
     lock_owned_by_self

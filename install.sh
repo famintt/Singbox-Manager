@@ -47,8 +47,8 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.2.3"
-PACKAGE_NAME="singbox-manager-v2.2.3.tar.gz"
+PROJECT_VERSION="v2.3.0"
+PACKAGE_NAME="singbox-manager-v2.3.0.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
 PACKAGE_SHA256="45c593edddd54a6d334538896cf71808260ce0bb613d87d243d3d248c3b26366"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
@@ -417,7 +417,8 @@ main() {
   local bundle action mtp_install_done lock_wait
   command_exists flock || { print_err "安装事务需要 flock，请先安装 util-linux。"; return 1; }
   install -d -m 700 "$BASE_DIR" || return 1
-  exec {INSTALL_LOCK_FD}>"$BASE_DIR/.lock"
+  install -d -m 0755 /run/lock || return 1
+  exec {INSTALL_LOCK_FD}>/run/lock/singbox-manager.lock
   # BusyBox 的 flock 不支持 -w（Alpine 等精简系统默认就是它），退回非阻塞重试。
   if ! flock -w 30 "$INSTALL_LOCK_FD" 2>/dev/null; then
     lock_wait=0
@@ -434,7 +435,9 @@ main() {
   recover_script_update_transaction || return 1
   bundle="$(mktemp)"
   CLEANUP_PATHS+=("$bundle")
-  if ! download "${PACKAGE_URL}" "${bundle}"; then
+  if [ -n "${SBM_LOCAL_BUNDLE:-}" ]; then
+    [ -f "$SBM_LOCAL_BUNDLE" ] && [ ! -L "$SBM_LOCAL_BUNDLE" ] && cp -- "$SBM_LOCAL_BUNDLE" "$bundle" || return 1
+  elif ! download "${PACKAGE_URL}" "${bundle}"; then
     rm -f "${bundle}"
     echo "下载发布包失败：${PACKAGE_URL}" >&2
     exit 1

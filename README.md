@@ -4,7 +4,7 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
-## v2.2.3 审计整改：cloudflared 策略标签与停止/卸载保护
+## v2.3.0 审计整改：cloudflared 策略标签与停止/卸载保护
 
 - `install_cloudflared_candidate` 第三参数原只接受 `sha256`，而 resolver 实际传出 `pin` / `latest` / `tofu`，正是这三个标签让**正确固定资产也被拒绝**。现按 `pin|latest|sha256` 统一要求 64 位摘要，`tofu` 需 `CLOUDFLARED_ALLOW_TOFU=1`（默认允许，可设 0 关闭）。
 - resolver 改用命令替换并检查退出码，避免进程替换把生产者失败隐藏成“空输出”。

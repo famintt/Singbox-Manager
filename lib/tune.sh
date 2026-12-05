@@ -49,7 +49,7 @@ net_tune_mem_kb() {
     printf '%s' "${value}"
     return 0
   fi
-  awk '/^MemTotal:/ {print $2; exit}' /proc/meminfo 2>/dev/null || printf '0'
+  effective_memory_kb
 }
 
 net_tune_buffer_mb() {

@@ -32,7 +32,7 @@ menu_add_node() {
 
 print_header() {
   local state count cc
-  clear 2>/dev/null || true
+  if [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; then clear 2>/dev/null || true; fi
   echo "=============================================="
   echo "${PROJECT_NAME} ${SCRIPT_VERSION}"
   if [ -f "${NODES_FILE:-}" ]; then
@@ -40,6 +40,10 @@ print_header() {
     count="$(jq 'length' "${NODES_FILE}" 2>/dev/null || printf '0')"
     cc="$(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || printf '-')"
     echo "状态: ${state} | 节点: ${count} | 拥塞: ${cc}"
+    if [ -x "$SINGBOX_BIN" ]; then
+      echo "内核: $(run_bounded "$SINGBOX_BIN" version 2>/dev/null | head -n 1 || printf '查询失败')"
+    fi
+    if [ -f "${BASE_DIR}/.update-stage" ]; then echo "待办: 上次升级尚未完成，选择 1 继续"; fi
   fi
   echo "=============================================="
   echo
@@ -107,6 +111,7 @@ main_menu() {
   fi
   while true; do
     print_header
+    echo "部署与维护"
     echo "1. 安装/更新（代码+组件+配置）"
     echo "2. 添加节点"
     echo "3. 查看节点"

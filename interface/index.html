@@ -713,6 +713,7 @@
           </select>
         </label>
         <button id="copy" class="primary" type="button" aria-label="复制生成的 SSH 命令">📋 复制命令</button>
+        <button id="show-secrets" class="mini" type="button" aria-pressed="false">显示密钥</button>
         <button id="import-toggle" class="mini" type="button" aria-label="粘贴已有命令反填表单">📥 导入已有命令</button>
         <button id="reset" class="ghost" type="button">♻️ 重置表单</button>
       </div>
@@ -723,7 +724,8 @@
           <button id="import-cancel" class="ghost" type="button">收起</button>
         </div>
       </div>
-      <textarea id="cmd" readonly spellcheck="false" aria-label="生成的 SSH 一键命令"></textarea>
+      <p id="action-plan" role="status" aria-live="polite"></p>
+      <textarea id="cmd" readonly spellcheck="false" aria-label="生成的 SSH 一键命令（密钥默认遮蔽）"></textarea>
       <p class="hint">提示：整段复制粘贴到 SSH 终端回车即可执行（支持快捷键 Ctrl/Cmd+Enter 快速复制）。字符串值已用英文单引号包裹，含特殊字符的密码也不会被截断；留空的项目不会出现在命令里。</p>
     </section>
   </div>
@@ -1115,9 +1117,16 @@
     syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
   }
 
+  var revealSecrets = false;
+  var actualCommand = '';
+  function maskCommand(command) {
+    return command.replace(/\b(uuid|passwd|socks5_password|reality_private|agk|key_b64|sub_token|sub_read_token)=('(?:[^']|'\\'')*'|[^ ]+)/g, function (_, key) { return key + "='••••••'"; });
+  }
   function regen() {
     validateForm();
-    $id('cmd').value = buildSbm();
+    actualCommand = buildSbm();
+    $id('cmd').value = revealSecrets ? actualCommand : maskCommand(actualCommand);
+    $id('action-plan').textContent = (val('sbm-tail') === 'rep' ? '覆盖计划：删除现有节点并按表单重建；复制前需再次确认。' : '追加计划：保留现有节点并添加表单中的节点。') + ' 复制会包含完整密钥，请仅粘贴到可信服务器。';
   }
 
   /* ---------------- 状态联动 ---------------- */
@@ -1270,7 +1279,14 @@
   $id('gen-s5pass').addEventListener('click', function () { $id('socks5-password').value = genPassword(); regen(); });
 
   $id('copy').addEventListener('click', async function () {
-    flashBtn($id('copy'), await copyText($id('cmd').value));
+    if (val('sbm-tail') === 'rep' && !window.confirm('确认生成覆盖命令？执行后会清空当前节点并重建。请先备份。')) return;
+    flashBtn($id('copy'), await copyText(actualCommand));
+  });
+  $id('show-secrets').addEventListener('click', function () {
+    revealSecrets = !revealSecrets;
+    $id('show-secrets').textContent = revealSecrets ? '隐藏密钥' : '显示密钥';
+    $id('show-secrets').setAttribute('aria-pressed', String(revealSecrets));
+    regen();
   });
   $id('reset').addEventListener('click', function () { location.reload(); });
 

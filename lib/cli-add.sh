@@ -262,7 +262,6 @@ doctor_service_failure_hint() {
 
 cli_doctor() {
   local fail=0
-  init_storage
   printf '== %s doctor ==\n' "${SCRIPT_VERSION}"
   if [ -x "${SINGBOX_BIN}" ]; then
     print_ok "内核可执行"
@@ -284,6 +283,10 @@ cli_doctor() {
       print_err "配置校验失败"
       fail=1
     fi
+  fi
+  if declare -F resource_memory_snapshot >/dev/null; then resource_memory_snapshot; fi
+  if [ -f "${BASE_DIR}/.update-stage" ]; then
+    print_warn "存在未完成升级回执：$(cat "${BASE_DIR}/.update-stage")；执行 sbm core 继续。"
   fi
   case "$(service_state)" in
     *运行中*) print_ok "服务运行中" ;;

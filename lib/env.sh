@@ -16,7 +16,11 @@ SETTING_FILE="${SETTING_FILE:-${BASE_DIR}/settings.json}"
 CERT_DIR="${CERT_DIR:-${BASE_DIR}/certs}"
 LOG_DIR="${LOG_DIR:-${BASE_DIR}/logs}"
 RUNTIME_DIR="${RUNTIME_DIR:-${BASE_DIR}/runtime}"
-LOCK_FILE="${LOCK_FILE:-${BASE_DIR}/.lock}"
+if [ "$BASE_DIR" = /usr/local/etc/singbox-manager ]; then
+  LOCK_FILE="${LOCK_FILE:-/run/lock/singbox-manager.lock}"
+else
+  LOCK_FILE="${LOCK_FILE:-${BASE_DIR}/.lock}"
+fi
 LOCK_TIMEOUT="${LOCK_TIMEOUT:-30}"
 LOG_ROTATE_SIZE_MB="${LOG_ROTATE_SIZE_MB:-50}"
 LOG_ROTATE_BACKUPS="${LOG_ROTATE_BACKUPS:-3}"
@@ -32,6 +36,11 @@ COLOR_RED="\033[1;31m"
 COLOR_BLUE="\033[1;34m"
 COLOR_RESET="\033[0m"
 COLOR_NUM_HL="\033[1;92m"
+if [ -n "${NO_COLOR+x}" ] || [ ! -t 1 ] || [ "${TERM:-dumb}" = dumb ]; then
+  COLOR_GREEN=""; COLOR_YELLOW=""; COLOR_RED=""; COLOR_BLUE=""; COLOR_RESET=""; COLOR_NUM_HL=""
+fi
+SERVICE_USER="singbox-manager"
+SERVICE_GROUP="singbox-manager"
 
 LOCK_HELD="${LOCK_HELD:-false}"
 LOCK_FD="${LOCK_FD:-}"
@@ -50,7 +59,7 @@ _NET_TUNE_APPLIED=""
 
 # 模块统一加载：source 顺序即依赖顺序，sb.sh / watchdog.sh / 安装校验共用。
 # 开发态优先读 SOURCE_ROOT（源码目录），否则读安装态 LIB_DIR。
-SBM_MODULES=(env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter tune service sub sub-report install menu cli-add cli)
+SBM_MODULES=(env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli)
 
 sbm_module_path() {
   local m="$1"

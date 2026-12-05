@@ -93,41 +93,35 @@ kill_pid_file() {
 }
 
 compute_go_mem_limit_mb() {
-  local pct="${SBM_GOMEM_LIMIT_PCT:-45}"
-  local floor_mb="${SBM_GOMEM_FLOOR_MB:-32}"
-  local total_kb limit_mb v
-
-  total_kb="$(awk '/^(MemTotal|MemTotal:)/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
-  [ -n "${total_kb}" ] || total_kb=0
-
-  local f
-  for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.high; do
-    [ -r "${f}" ] || continue
-    v="$(tr -d ' \r\n' <"${f}" 2>/dev/null || true)"
-    [ -n "${v}" ] || continue
-    [ "${v}" = "max" ] && continue
-    [[ "${v}" =~ ^[0-9]+$ ]] || continue
-    [ "${v}" -le 0 ] && continue
-    if [ "${total_kb}" -le 0 ] || [ "$((v / 1024))" -lt "${total_kb}" ]; then
-      total_kb=$((v / 1024))
-    fi
-  done
-
-  if [ "${total_kb}" -le 0 ]; then
-    return 1
+  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct tag protocol port mode
+  total_mb=$(( $(effective_memory_kb) / 1024 ))
+  [ "$total_mb" -gt 0 ] || return 1
+  # Reserve OS/native allocations first; divide the remaining Go budget across all tunnels.
+  reserve=$((total_mb / 4)); [ "$reserve" -ge 32 ] || reserve=32
+  if [ -f "${NODES_FILE:-}" ]; then
+    local inventory
+    inventory="$(node_meta_bulk)" || return 1
+    while IFS=$'\t' read -r tag protocol port mode; do
+      case "$protocol" in vless-argo) count=$((count + 1)) ;; otter) sidecars=$((sidecars + 1)) ;; esac
+    done <<<"$inventory"
   fi
-
-  limit_mb=$((total_kb * 1024 * pct / 100 / 1024 / 1024))
-  if [ "${limit_mb}" -lt "${floor_mb}" ]; then
-    limit_mb="${floor_mb}"
-  fi
-  printf '%s' "${limit_mb}"
+  if [ "$(manager_env_or_setting sub 0)" = 1 ]; then sub_mb=8; fi
+  pool=$((total_mb - reserve - sub_mb - sidecars * 16))
+  [ "$pool" -ge 24 ] || { print_err "系统及侧车预留后内存不足。"; return 1; }
+  pct="${SBM_GOMEM_LIMIT_PCT:-60}"
+  [[ "$pct" =~ ^[1-9][0-9]?$ ]] && [ "$pct" -le 85 ] || return 1
+  if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100)); argo_mb=$(((pool - core_mb) / count))
+  else core_mb=$pool; argo_mb=0; fi
+  [ "$core_mb" -ge 24 ] && { [ "$count" -eq 0 ] || [ "$argo_mb" -ge 16 ]; } || {
+    print_err "内存预算不足：${total_mb}MiB / ${count} 个 Argo；请减少节点。"; return 1;
+  }
+  case "$role" in core) printf '%s' "$core_mb" ;; argo) [ "$argo_mb" -gt 0 ] || argo_mb=16; printf '%s' "$argo_mb" ;; *) return 1 ;; esac
 }
 
 go_mem_limit_value() {
   local mb
-  mb="$(compute_go_mem_limit_mb 2>/dev/null || true)"
-  [ -n "${mb}" ] || return 0
+  mb="$(compute_go_mem_limit_mb "${1:-core}")" || return 1
+  [ -n "${mb}" ] || return 1
   printf '%sMiB' "${mb}"
 }
 
@@ -147,7 +141,46 @@ systemd_timer_active() {
   return 0
 }
 
+# Administrative state remains root-only; only the rendered config/certs are group-readable.
+ensure_service_identity() {
+  local row uid gid shell
+  if ! id "${SERVICE_USER:-singbox-manager}" >/dev/null 2>&1; then
+    if command_exists useradd; then
+      useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin singbox-manager || return 1
+    elif command_exists adduser && command_exists addgroup; then
+      addgroup -S singbox-manager >/dev/null 2>&1 || true
+      adduser -S -D -H -h /nonexistent -s /sbin/nologin -G singbox-manager singbox-manager || return 1
+    else print_err "无法创建 singbox-manager 专用服务账户。"; return 1; fi
+  fi
+  row="$(awk -F: '$1=="singbox-manager" {print $3 ":" $4 ":" $7}' /etc/passwd)" || return 1
+  IFS=: read -r uid gid shell <<<"$row"
+  [[ "$uid" =~ ^[1-9][0-9]*$ ]] && [[ "$gid" =~ ^[1-9][0-9]*$ ]] || return 1
+  case "$shell" in */nologin|*/false) ;; *) print_err "同名账户允许交互登录，拒绝复用。"; return 1 ;; esac
+  [ "$(id -g singbox-manager)" = "$gid" ] || return 1
+}
+
+prepare_service_permissions() {
+  [ "${SBM_TEST_MODE:-0}" != 1 ] || return 0
+  ensure_service_identity || return 1
+  local path
+  for path in "$BASE_DIR" "$CERT_DIR" "$LOG_DIR" "$RUNTIME_DIR" "$CONFIG_FILE"; do
+    [ ! -L "$path" ] || { print_err "服务路径不可为符号链接：$path"; return 1; }
+  done
+  chown root:singbox-manager "$BASE_DIR" "$CERT_DIR" "$LOG_DIR" "$RUNTIME_DIR" "$CONFIG_FILE" || return 1
+  chmod 0710 "$BASE_DIR" "$CERT_DIR" "$LOG_DIR" "$RUNTIME_DIR" || return 1
+  chmod 0640 "$CONFIG_FILE" || return 1
+  while IFS= read -r -d '' path; do
+    [ ! -L "$path" ] && chown root:singbox-manager "$path" && chmod 0640 "$path" || return 1
+  done < <(find "$CERT_DIR" -maxdepth 1 -type f \( -name '*.key' -o -name '*.crt' \) -print0)
+  install -d -m 0700 -o singbox-manager -g singbox-manager "$RUNTIME_DIR/core" || return 1
+  path="$LOG_DIR/sing-box.log"
+  [ ! -L "$path" ] || return 1
+  [ -e "$path" ] || : >"$path"
+  chown singbox-manager:singbox-manager "$path" && chmod 0600 "$path"
+}
+
 create_systemd_units() {
+  prepare_service_permissions || return 1
   local mem_line=""
   local mem_limit gogc_line memory_high_line memory_max_line nofile_line
   local mem_high mem_max
@@ -182,8 +215,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+User=singbox-manager
+Group=singbox-manager
 WorkingDirectory=${BASE_DIR}
-ExecStartPre=-/bin/mkdir -p ${BASE_DIR}/logs ${RUNTIME_DIR}
 ExecStartPre=${SINGBOX_BIN} check -c ${CONFIG_FILE}
 ${mem_line}
 ${gogc_line}
@@ -214,6 +248,7 @@ SystemCallFilter=~@privileged
 SystemCallErrorNumber=EPERM
 # SEC-03：只需要绑定特权端口；CAP_NET_RAW 对代理进程非必需，收窄以降低被利用面。
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 OOMPolicy=kill
 OOMScoreAdjust=-100
@@ -224,7 +259,7 @@ MemorySwapMax=0
 # 让节点/密钥/证书整个数据目录都可写；运行期其实只需要日志与 runtime。
 # ReadOnlyPaths 显式声明配置与证书仍需可读（strict 已只读，这里固定语义，避免以后放宽）。
 ReadOnlyPaths=${CONFIG_FILE} ${CERT_DIR}
-ReadWritePaths=${LOG_DIR} ${RUNTIME_DIR}
+ReadWritePaths=${LOG_DIR}/sing-box.log ${RUNTIME_DIR}/core
 
 [Install]
 WantedBy=multi-user.target
@@ -273,6 +308,8 @@ EOF
 }
 
 create_openrc_units() {
+  prepare_service_permissions || return 1
+  command_exists setpriv || { print_err "OpenRC 专用用户启动需要 util-linux setpriv。"; return 1; }
   local mem_line gogc_line
   local mem_limit
   mem_line=""
@@ -290,8 +327,8 @@ create_openrc_units() {
 
 name="${SERVICE_NAME}"
 description="Singbox Manager"
-command="${SINGBOX_BIN}"
-command_args="run -c ${CONFIG_FILE}"
+command="$(command -v setpriv)"
+command_args="--reuid=singbox-manager --regid=singbox-manager --init-groups --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs ${SINGBOX_BIN} run -c ${CONFIG_FILE}"
 command_background=true
 pidfile="${PID_FILE}"
 
@@ -329,12 +366,16 @@ create_cron_watchdog() {
 }
 
 service_state() {
+  local state rc
   if systemd_available; then
-    if systemctl is-active --quiet "${SERVICE_NAME}"; then
-      printf '运行中'
-    else
-      printf '已停止'
-    fi
+    state="$(systemctl show -p ActiveState --value "${SERVICE_NAME}" 2>/dev/null)" || { printf '未知（查询失败）'; return 0; }
+    case "$state" in
+      active|reloading) printf '运行中' ;;
+      inactive) printf '已停止' ;;
+      failed) printf '失败' ;;
+      activating|deactivating) printf '切换中' ;;
+      *) printf '未知（%s）' "${state:-无状态}" ;;
+    esac
     return 0
   fi
 
@@ -342,7 +383,8 @@ service_state() {
     if rc-service "${SERVICE_NAME}" status >/dev/null 2>&1; then
       printf '运行中'
     else
-      printf '已停止'
+      rc=$?
+      case "$rc" in 3) printf '已停止' ;; *) printf '未知（查询失败:%s）' "$rc" ;; esac
     fi
     return 0
   fi
@@ -506,7 +548,7 @@ stop_service() {
 ensure_low_memory_guard() {
   local total_kb avail_mb low_mb
   low_mb="${SBM_LOW_MEM_MB:-200}"
-  total_kb="$(awk '/^(MemTotal|MemTotal:)/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
+  total_kb="$(effective_memory_kb)"
   [ -n "${total_kb}" ] || return 0
   avail_mb=$((total_kb / 1024))
   if [ "${avail_mb}" -lt "${low_mb}" ]; then
@@ -620,6 +662,7 @@ verify_data_plane_ready() {
 start_service() {
   [ -x "${SINGBOX_BIN}" ] || { print_err "尚未安装 sing-box。"; return 1; }
   rotate_log_file "${BASE_DIR}/logs/sing-box.log" || true
+  prepare_service_permissions || return 1
   "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null || return 1
   warn_if_bindv6only
   # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
@@ -648,7 +691,10 @@ start_service() {
     local -a env_prefix=()
     [ -z "$mem_limit" ] || env_prefix+=(GOMEMLIMIT="$mem_limit")
     if go_gc_requested; then env_prefix+=(GOGC=off); fi
-    nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
+    command_exists setpriv || { print_err "专用账户启动需要 util-linux setpriv。"; return 1; }
+    nohup env "${env_prefix[@]}" setpriv --reuid=singbox-manager --regid=singbox-manager --init-groups \
+      --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs \
+      "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     write_pid_file "${PID_FILE}" "$!" || return 1
   fi
   for attempt in 1 2 3; do

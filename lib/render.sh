@@ -183,7 +183,7 @@ ensure_clash_api_secret() {
 render_experimental_object() {
   local __cache_path
   mkdir -p "${RUNTIME_DIR}" 2>/dev/null || true
-  __cache_path="${RUNTIME_DIR}/cache.db"
+  __cache_path="${RUNTIME_DIR}/core/cache.db"
   if clash_api_enabled; then
     jq -n \
       --arg cache_path "${__cache_path}" \
