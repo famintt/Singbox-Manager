@@ -44,4 +44,19 @@ otter_unit_owned "$TEMP/owned.service" own || fail owned_unit
 [ "$(otter_unit_name own)" = singbox-manager-otter-own ] || fail namespace
 ln -s "$TEMP/owned.service" "$TEMP/link.service"
 ! otter_unit_owned "$TEMP/link.service" own || fail unit_symlink
+# Exercise the systemd publication branch without contacting a host manager.
+systemd_available() { return 0; }
+otter_service_unit() { printf '%s/%s.service\n' "$TEMP" "$(otter_unit_name "$1")"; }
+node_value() { printf 18080; }
+otter_node_running() { return 1; }
+otter_node_ready() { return 0; }
+otter_compat_required() { return 1; }
+systemctl() { printf '%s\n' "$*" >>"$TEMP/systemctl.calls"; }
+otter_start_node own || fail systemd_publish
+otter_unit_owned "$(otter_service_unit own)" own || fail systemd_exact_unit
+grep -Fxq 'enable --now singbox-manager-otter-own.service' "$TEMP/systemctl.calls" || fail systemd_enable
+! compgen -G "$(otter_service_unit own).*" >/dev/null || fail unit_temp_leak
+printf foreign >"$(otter_service_unit own)"
+! otter_start_node own || fail systemd_foreign_overwrite
+printf 'otter-regressions: atomic systemd publication and foreign-unit refusal passed\n'
 printf 'otter-regressions: exact binary/config, stale PID adoption, birth identity, lock release, foreign process/unit and symlink isolation passed\n'

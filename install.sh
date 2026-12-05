@@ -205,7 +205,7 @@ EOF
   fi
   if [ "$failed" = 0 ]; then
     if [ -f "$txn/runtime-managed" ]; then
-      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags otter-active-tags || failed=1
     else
       tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
     fi
@@ -254,8 +254,10 @@ restore_script_update_runtime_context() {
   # 此函数仅在隔离子 shell 执行；绝不 source 会重置 trap 的旧 env。
   # shellcheck source=/dev/null
   . "$txn/recovery-context.sh" || return 1
-  for module in io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
-    [ -r "$txn/backup/lib/$module.sh" ] || return 1
+  for module in io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
+    if [ ! -r "$txn/backup/lib/$module.sh" ]; then
+      case "$module" in dependency|otter|resources) continue ;; *) return 1 ;; esac
+    fi
     # shellcheck source=/dev/null
     . "$txn/backup/lib/$module.sh" || return 1
   done
@@ -340,7 +342,7 @@ validate_project_archive() {
 validate_project_generation() {
   local root="$1" tag="$2" file version module
   [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
-  for module in env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
     [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
   done
   for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do

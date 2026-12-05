@@ -312,7 +312,7 @@ validate_project_archive() {
 validate_project_generation() {
   local root="$1" tag="$2" file version module
   [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
-  for module in env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
     [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
   done
   for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do

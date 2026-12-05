@@ -389,13 +389,11 @@ otter_start_node() {
 "
   fi
   if systemd_available; then
+    local tmp_unit
     unit="$(otter_service_unit "$tag")"
-    if [ -e "$unit" ] || [ -L "$unit" ]; then otter_unit_owned "$unit" "$tag" || return 1; fi
-    local legacy="${unit%/*}/otter-${tag#otter-}.service"
-    if otter_unit_owned "$legacy" "$tag"; then
-      systemctl disable --now "${legacy##*/}" >/dev/null 2>&1 && rm -f -- "$legacy" || return 1
-    fi
-    cat >"$unit" <<EOF
+    [ ! -e "$unit" ] || otter_unit_owned "$unit" "$tag" || return 1
+    tmp_unit="$(mktemp "${unit}.XXXXXX")" || return 1
+    cat >"$tmp_unit" <<EOF
 [Unit]
 Description=Otter Proxy Server (${tag})
 After=network-online.target

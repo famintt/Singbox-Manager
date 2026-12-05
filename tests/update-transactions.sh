@@ -306,7 +306,7 @@ echo 'PASS binary preflight and mandatory cloudflared SHA/version pairing'
 fixture preflight
 before="$(manifest)"
 if validate_project_generation "$GENERATION" v2.1.0; then fail 'missing required modules accepted'; fi
-for module in env io fmt storage settings network cert render links node-add node-spec node-auto node-cmd argo tune service sub sub-report install menu cli-add cli; do
+for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
   printf ': fixture-module\n' >"$GENERATION/lib/$module.sh"
 done
 validate_project_generation "$GENERATION" v2.1.0
