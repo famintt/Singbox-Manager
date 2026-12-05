@@ -4,13 +4,21 @@
 
 面向常用 `sing-box` 场景的管理脚本：安装核心、添加节点、生成分享链接、自动保活一体化，支持 VLESS+Vision+Reality / Snell v5/v6 / VLESS-WS-TLS / AnyTLS / VLESS-Argo / TUIC v5 / Hysteria2 / SOCKS5；并附带独立的 **MTProxy（Go mtg）** 管理脚本。
 
-## v2.3.0 审计整改：cloudflared 策略标签与停止/卸载保护
+## v2.3.0 审计升级
 
-- `install_cloudflared_candidate` 第三参数原只接受 `sha256`，而 resolver 实际传出 `pin` / `latest` / `tofu`，正是这三个标签让**正确固定资产也被拒绝**。现按 `pin|latest|sha256` 统一要求 64 位摘要，`tofu` 需 `CLOUDFLARED_ALLOW_TOFU=1`（默认允许，可设 0 关闭）。
-- resolver 改用命令替换并检查退出码，避免进程替换把生产者失败隐藏成“空输出”。
-- `stop_service` 的 `systemctl stop` 失败直接返回非零，不再用同样可能失败的 `is-active` 查询当作“已停止”证据。
-- 卸载时聚合订阅/服务停止错误，任一失败就保留安装文件并释放锁，不再 `rm -rf`。
-- 网页命令生成器默认动作改为 `ins`（追加式），覆盖式需显式选择。
+- cloudflared 未知新版默认回退可信固定版本；首次观察必须显式设置 CLOUDFLARED_ALLOW_TOFU=1。先保存观察摘要，再发布候选；摘要、权限、发布或候选运行检查失败都会保留旧二进制。缓存表示本机观察，不冒充官方验证或安装完成回执。
+- 下载的所有来源、curl/wget 和重试共享一个总预算；核心及隧道候选的 version/config 检查增加执行时限。固定 cloudflared 为 2026.12.0，四架构摘要与官方 Release 相符。
+- 根据进程实际 cgroup v1/v2 路径和可见祖先确定内存上限；memory.high 单独作为压力信息。核心、多个 Argo、临时订阅隧道及 Otter 统一分配预算，资源不足时拒绝组合。
+- 核心迁移至专用 singbox-manager 账户，配置及私钥按组只读，缓存独立可写；订阅、重启和回滚流程补齐目录遍历权限。Otter 使用本项目专属单元、精确二进制/参数及 PID 出生身份，避免停止其他项目的同名进程。
+- 更新保存代码与组件阶段回执；中断后识别待重试阶段。卸载全程持外部锁、停止失败即保留安装，删除前保存校验恢复包；保留共享 mtp/cloudflared 及系统依赖包。
+- doctor 为只读诊断；非终端及 NO_COLOR 禁用颜色/清屏。网页增加动作预览、默认追加、覆盖独立确认、秘密遮蔽及显式完整命令复制。
+- 新显式 sub_machine 在安装/生成订阅前校验：1–64 位 ASCII 字母、数字或连字符，首位字母或数字，大写转小写。旧已保存别名继续兼容旧 slug 规则；新输入不再把空格和任意标点静默合并为同一路由。
+
+逐项验收、回归入口和范围见 [2.3.0 升级验收](docs/upgrade-2.3.0.md)。前端自动回归不等同于浏览器、360px 或键盘人工验收。sub_token 兼容回退仍保留，独立读写凭据需显式配置；未测量的吞吐或节省内存比例不作承诺。
+
+## v2.2.3 cloudflared 策略标签与停止保护
+
+正确固定摘要的策略标签统一为 pin/latest/sha256；resolver 检查退出码并保留空摘要字段。systemd 停止及卸载停止失败返回非零；网页默认动作改为 ins。
 
 ## v2.2.2 cloudflared 跟随最新版时的解析修复
 
@@ -113,7 +121,7 @@ vlrt=2083 hypt=2082 name='HK' sbm rep      # 已安装时
 | `sub_token` | sub-worker 的 `TOKEN`；Sub-Store 模式下为可选 Bearer Token | 空 |
 | `sub_api` | Sub-Store API 类型：`official`（`/api/sub/:name`）或 `cloudflare`（Cloudflare-native `/api/sources/:name`） | `official` |
 | `sub_target` | Sub-Store 上报目标：`SingBox`、`ClashMeta`、`JSON`，或 `auto`（下载链接不带 target，由后端按客户端 UA 自动选择）；官方生产器名区分大小写，`SingBox` 归一成 `sing-box`、`ClashMeta` → `mihomo` | `SingBox` |
-| `sub_machine` | 兼容订阅别名，优先于严格核验的旧缓存；全新机器使用独立持久 ID。旧缓存证据不足时拒绝自动迁移；与节点显示名分离 | 稳定 ID |
+| `sub_machine` | 显式别名限 1–64 位 ASCII 字母、数字或连字符，首位字母数字，大写转小写；全新机器留空使用稳定 ID，旧保存别名兼容迁移；与显示名分离 | 稳定 ID |
 | `sub_machine_id` | 本地持久身份，首次自动生成并保存；不要复制到另一台机器 | 自动生成 |
 | `sub_shared_write` | 共享 Sub-Store 写许可；仅 `best-effort` 明确放行，仍无跨机原子性 | 拒绝共享写 |
 | `sub_allow_http_loopback` | 仅 `1` 允许 HTTP 到字面 `127.0.0.1` / `localhost` / `[::1]` | 关闭 |
@@ -346,18 +354,17 @@ tests/smoke.sh               冒烟测试
 - **SUPPLY-01**：`install.sh.sha256` 由构建脚本生成，`scripts/check-version.sh` 校验其与 `install.sh` 一致。
 - **仍未覆盖**：`lib/render.sh`、`lib/node-auto.sh` 尚未拆到 ≤600 行；sub-worker 侧的三类角色权限拆分属另一个仓库（`famintt/sub-worker`）；白名单恢复依赖 watchdog 周期，不是零暴露；重启瞬间仍可能丢失 INPUT 跳转。
 
-## cloudflared 版本策略（默认跟随最新版）
+## cloudflared 版本策略
 
-`cloudflared` 是 Argo 节点的隧道客户端。默认**跟随官方最新版**，同时始终校验摘要：
+cloudflared 是 Argo 节点的隧道客户端。默认 latest 通道查询官方 tag，并按以下顺序选择：
 
-- `CLOUDFLARED_CHANNEL=latest`（默认）：安装前用 `git ls-remote` 解析官方最新 tag
-  - 与内置固定版相同 → 使用 `metadata/upstream.env` 里的固定摘要
-  - 是已知新版本 → 使用本地 pin 缓存 `/usr/local/etc/singbox-manager/cloudflared-pin.env` 中记录的摘要
-  - 首次见到的新版本 → 下载后计算 SHA256、写入缓存并告警，之后该版本再安装就强制校验
-  - 无法解析最新版（无 git / 网络不通）→ 回退内置固定版本，安装不中断
-- `CLOUDFLARED_CHANNEL=pin`：严格固定 `CLOUDFLARED_VERSION`，完全不联网查询
+- 与固定版相同：校验 metadata/upstream.env 中的固定摘要。
+- 本机已有观察摘要：校验本机 cloudflared-pin.env 缓存中的该版本摘要。
+- 未知新版：默认回退可信固定版；仅显式 CLOUDFLARED_ALLOW_TOFU=1 时下载并计算首次观察摘要，候选检查与观察持久化成功后再发布二进制。
+- 最新 tag 查询失败：回退可信固定版。未知 channel 直接返回错误。
+- CLOUDFLARED_CHANNEL=pin：固定版本，不联网查询最新 tag。自选版本必须有匹配的可信摘要覆盖值。
 
-官方 Release 不提供校验文件（`checksums.txt` 返回 404），摘要只能由我们首次下载时计算并记住。因此 `latest` 模式的**首次**安装存在一个 TOFU 窗口；要求可复现、零窗口时用 `pin`。
+首次观察只约束以后的同名字节，不证明首次下载身份。历史缓存仍按本机观察处理，不自动升级为官方认证摘要。官方 Release 页面可提供资产 SHA256，维护固定摘要时须核对资产名称、架构和版本；运行时解析不到可信摘要时不得据此默认执行未知候选。
 
 ### 月度检查要求
 

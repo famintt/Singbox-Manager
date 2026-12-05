@@ -26,17 +26,39 @@ CLOUDFLARED_BIN="$TMP/installed"
 printf 'OLD\n' >"$CLOUDFLARED_BIN"
 """,
         "cases": {
-            'pin_valid': r"""install_cloudflared_bin && grep -q 'cloudflared version' "$CLOUDFLARED_BIN"""",
-            'pin_mismatch_before_exec': r"""CLOUDFLARED_SHA256[amd64]="$(printf '%064d' 0)"; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ] && grep -qx OLD "$CLOUDFLARED_BIN"""",
-            'latest_cached_mismatch_before_exec': r"""CLOUDFLARED_CHANNEL=latest; cloudflared_cached_digest() { printf '%064d' 0; }; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ]""",
-            'pipe_empty_digest': r"""CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; result="$(cloudflared_resolve_target amd64 asset)"; IFS='|' read -r v d m <<<"$result"; [ "$v" = 2026.12.1 ] && [ "$m" = tofu ]""",
-            'default_unknown_latest_uses_pin': r"""CLOUDFLARED_CHANNEL=latest; unset CLOUDFLARED_ALLOW_TOFU; result="$(cloudflared_resolve_target amd64 asset)"; IFS='|' read -r v d m <<<"$result"; [ "$v" = 2026.12.0 ] && [ "$d" = "$DIGEST" ] && [ "$m" = pin ]""",
-            'default_tofu_rejected_before_exec': r"""unset CLOUDFLARED_ALLOW_TOFU; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; if install_cloudflared_candidate 2026.12.1 '' tofu cloudflared-linux-amd64; then exit 1; fi; [ ! -e "$TMP/executed" ]""",
-            'explicit_tofu_valid': r"""CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; install_cloudflared_bin && [ -s "$TMP/cache" ]""",
-            'disabled_tofu_falls_back_pin': r"""CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=0; install_cloudflared_bin && grep -q 2026.12.0 "$CLOUDFLARED_BIN"""",
-            'unknown_channel_rejected': r"""CLOUDFLARED_CHANNEL=typo; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ]""",
-            'cache_failure_keeps_binary': r"""CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; cloudflared_record_digest() { return 1; }; if install_cloudflared_bin; then exit 1; fi; grep -qx OLD "$CLOUDFLARED_BIN"""",
-            'runtime_deadline': r"""CLOUDFLARED_RUNTIME_TIMEOUT=1; printf '#!/bin/sh\nsleep 6\nprintf "cloudflared version 2026.12.0\\n"\n' >"$TMP/fixture"; DIGEST="$(sha256_file "$TMP/fixture")"; CLOUDFLARED_SHA256[amd64]="$DIGEST"; if install_cloudflared_bin; then exit 1; fi; grep -qx OLD "$CLOUDFLARED_BIN"""",
+            'pin_valid': r"""
+install_cloudflared_bin && grep -q 'cloudflared version' "$CLOUDFLARED_BIN"
+""",
+            'pin_mismatch_before_exec': r"""
+CLOUDFLARED_SHA256[amd64]="$(printf '%064d' 0)"; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ] && grep -qx OLD "$CLOUDFLARED_BIN"
+""",
+            'latest_cached_mismatch_before_exec': r"""
+CLOUDFLARED_CHANNEL=latest; cloudflared_cached_digest() { printf '%064d' 0; }; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ]
+""",
+            'pipe_empty_digest': r"""
+CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; result="$(cloudflared_resolve_target amd64 asset)"; IFS='|' read -r v d m <<<"$result"; [ "$v" = 2026.12.1 ] && [ "$m" = tofu ]
+""",
+            'default_unknown_latest_uses_pin': r"""
+CLOUDFLARED_CHANNEL=latest; unset CLOUDFLARED_ALLOW_TOFU; result="$(cloudflared_resolve_target amd64 asset)"; IFS='|' read -r v d m <<<"$result"; [ "$v" = 2026.12.0 ] && [ "$d" = "$DIGEST" ] && [ "$m" = pin ]
+""",
+            'default_tofu_rejected_before_exec': r"""
+unset CLOUDFLARED_ALLOW_TOFU; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; if install_cloudflared_candidate 2026.12.1 '' tofu cloudflared-linux-amd64; then exit 1; fi; [ ! -e "$TMP/executed" ]
+""",
+            'explicit_tofu_valid': r"""
+CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; install_cloudflared_bin && [ -s "$TMP/cache" ]
+""",
+            'disabled_tofu_falls_back_pin': r"""
+CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=0; install_cloudflared_bin && grep -q 2026.12.0 "$CLOUDFLARED_BIN"
+""",
+            'unknown_channel_rejected': r"""
+CLOUDFLARED_CHANNEL=typo; if install_cloudflared_bin; then exit 1; fi; [ ! -e "$TMP/executed" ]
+""",
+            'cache_failure_keeps_binary': r"""
+CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; sed -i 's/2026.12.0/2026.12.1/' "$TMP/fixture"; cloudflared_record_digest() { return 1; }; if install_cloudflared_bin; then exit 1; fi; grep -qx OLD "$CLOUDFLARED_BIN"
+""",
+            'runtime_deadline': r"""
+CLOUDFLARED_RUNTIME_TIMEOUT=1; printf '#!/bin/sh\nsleep 6\nprintf "cloudflared version 2026.12.0\\n"\n' >"$TMP/fixture"; DIGEST="$(sha256_file "$TMP/fixture")"; CLOUDFLARED_SHA256[amd64]="$DIGEST"; if install_cloudflared_bin; then exit 1; fi; grep -qx OLD "$CLOUDFLARED_BIN"
+""",
         },
     },
     {
