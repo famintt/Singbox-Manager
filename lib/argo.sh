@@ -122,8 +122,7 @@ managed_wait_exec() {
 }
 
 # 是否需要 cloudflared：当前环境显式启用 Argo，或已有 vless-argo 节点。
-# 只有这两种情况才安装/保留 cloudflared——纯 Reality/WS/TUIC/HY2/SOCKS5 部署
-# 不应白占 40MB+ 磁盘（旧版无条件安装的根因）。
+# 仅按需安装；已存在的可执行文件可能供其他管理器/停机隧道使用，不能推断可删除。
 argo_nodes_exist() {
   [ -f "${NODES_FILE}" ] || return 1
   jq -e 'to_entries | any(.value.protocol == "vless-argo")' "${NODES_FILE}" >/dev/null 2>&1
@@ -136,34 +135,12 @@ argo_required() {
   argo_nodes_exist
 }
 
-# 无 Argo 节点时回收 cloudflared 二进制；仍有运行中的隧道进程则保留到进程退出，
-# 避免删除正在使用的可执行文件后 systemd/pid 记录混乱。
+# Keep the historical helper API without reclaiming a potentially shared dependency.
+# No currently-running process does not establish exclusive ownership.
 cleanup_unused_cloudflared() {
-  local proc_dir exe comm
-  [ -x "${CLOUDFLARED_BIN}" ] || return 0
-  if argo_required; then
-    return 0
-  fi
-  if [ -d /proc ]; then
-    for proc_dir in /proc/[0-9]*; do
-      [ -r "${proc_dir}/comm" ] || continue
-      comm="$(tr -d '\r\n' <"${proc_dir}/comm" 2>/dev/null || true)"
-      [ "${comm}" = "cloudflared" ] || continue
-      exe="$(readlink "${proc_dir}/exe" 2>/dev/null || true)"
-      exe="${exe% (deleted)}"
-      if [ "${exe}" = "${CLOUDFLARED_BIN}" ] || [ "${exe}" = "$(readlink -f -- "${CLOUDFLARED_BIN}" 2>/dev/null || printf '%s' "${CLOUDFLARED_BIN}")" ]; then
-        print_warn "检测到仍在运行的 cloudflared 进程，暂不回收二进制。"
-        return 0
-      fi
-    done
-  elif command_exists pgrep && pgrep -x cloudflared >/dev/null 2>&1; then
-    print_warn "检测到仍在运行的 cloudflared 进程，暂不回收二进制。"
-    return 0
-  fi
-  if rm -f "${CLOUDFLARED_BIN}"; then
-    CLOUDFLARED_VERSION_CACHE=""
-    print_info "未启用 Argo，已移除 cloudflared（约 40MB 磁盘）；需要时会在添加 Argo 节点时自动安装。"
-  fi
+  [ -e "${CLOUDFLARED_BIN}" ] || return 0
+  print_info "保留 cloudflared 共享依赖（其他管理器或已停止隧道仍可能需要）。"
+  return 0
 }
 
 parse_trycloudflare_domain() {

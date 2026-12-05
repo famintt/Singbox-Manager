@@ -24,3 +24,9 @@ ensure_argo_dependency || fail install
 install_cloudflared_bin() { fail unnecessary_reinstall; }
 ensure_argo_dependency || fail installed_dependency
 printf 'dependency-regressions: first-use Argo failure precedes core/snapshot mutations, lock released, existing binary retained\n'
+# An idle dependency can belong to a stopped sibling manager; never infer ownership from /proc.
+argo_required() { return 1; }
+previous="$(sha256_file "$CLOUDFLARED_BIN")"
+cleanup_unused_cloudflared
+[ "$previous" = "$(sha256_file "$CLOUDFLARED_BIN")" ] || fail idle_shared_dependency_removed
+printf 'dependency-regressions: shared cloudflared retained with no local Argo or running tunnel\n'

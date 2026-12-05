@@ -845,13 +845,27 @@ umask 077
 [ "$(id -u)" = 0 ] || exit 1
 BACKUP="$(cd "$(dirname "$0")" && pwd)"
 [ ! -L "$BACKUP" ] && [ "$(stat -c %u "$BACKUP")" = 0 ] || exit 1
+# Serialize extraction and runtime restore with installers and the normal CLI.
+recovery_lock_timeout="${SBM_RECOVERY_LOCK_TIMEOUT:-30}"
+[[ "$recovery_lock_timeout" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$recovery_lock_timeout" -le 120 ] || exit 1
+command -v flock >/dev/null || { printf '恢复需要 flock；未写入安装文件。\n' >&2; exit 1; }
+install -d -m 0755 /run/lock
+[ ! -L /run/lock/singbox-manager.lock ] || exit 1
+exec {LOCK_FD}>/run/lock/singbox-manager.lock
+recovery_lock_deadline=$((SECONDS + recovery_lock_timeout))
+until flock -n "$LOCK_FD"; do
+  [ "$SECONDS" -lt "$recovery_lock_deadline" ] || { printf '恢复等待管理器锁超时；未写入安装文件。\n' >&2; exit 1; }
+  sleep 1
+done
+LOCK_HELD=true
+LOCK_OWNER_PID="$BASHPID"
 cd "$BACKUP"
 printf '%s  files.tar\n' "$(cat files.sha256)" | sha256sum -c -
 # Restore only the exact manager-owned namespace recorded by this release.
 tar -tf files.tar | awk '
   /^usr/local/etc/singbox-manager(/|$)/ || /^usr/local/lib/singbox-manager(/|$)/ ||
-  /^usr/local/bin/(sbm|sing-box|mtp)$/ ||
-  /^etc/systemd/system/singbox-manager(-watchdog)?.(service|timer)$/ ||
+  /^usr/local/bin/(sbm|sing-box)$/ ||
+  /^etc/systemd/system/singbox-manager(-watchdog)?[.](service|timer)$/ ||
   /^etc/systemd/system/(singbox-manager-)?otter-[a-zA-Z0-9_-]+[.]service$/ ||
   /^etc/init.d/singbox-manager$/ { if ($0 ~ /(^|\/)[.][.](\/|$)/) bad=1; next }
   {bad=1} END {exit bad}'
@@ -930,16 +944,20 @@ uninstall_project() {
     printf '%s\n' "$cron_before" | awk -v p="$WATCHDOG_TARGET" 'index($0,p)==0' | crontab - || { release_lock; return 1; }
   fi
 
-  # BUG-06：锁文件放在数据目录内，删目录前必须先释放锁，否则退出时
-  # release_lock 会对着已删除的 fd 操作（fd 指向已删除 inode，锁状态不可回收）。
-  # 回执存在 BASE_DIR 内：先转存到临时文件，再删目录，否则删除后"无回执"
-  # 会被当成旧版安装而盲删管理员替换过的同名二进制。
+  # Preserve dependency ownership evidence outside the directory being removed.
+  # A failed copy must not silently degrade into legacy no-receipt deletion.
   local dep_receipt_tmp="" dep_baseline_tmp=""
   if [ -s "$(dependency_receipt_file)" ]; then
-    dep_receipt_tmp="$(mktemp)" && cp -f "$(dependency_receipt_file)" "$dep_receipt_tmp" || dep_receipt_tmp=""
+    dep_receipt_tmp="$txn/dependencies.tsv"
+    if ! cp -f -- "$(dependency_receipt_file)" "$dep_receipt_tmp" || ! chmod 0600 "$dep_receipt_tmp"; then
+      print_err "依赖回执保存失败；已保留安装与恢复包。"; release_lock; return 1
+    fi
   fi
   if [ -s "$(dependency_baseline_file)" ]; then
-    dep_baseline_tmp="$(mktemp)" && cp -f "$(dependency_baseline_file)" "$dep_baseline_tmp" || dep_baseline_tmp=""
+    dep_baseline_tmp="$txn/dependencies.baseline"
+    if ! cp -f -- "$(dependency_baseline_file)" "$dep_baseline_tmp" || ! chmod 0600 "$dep_baseline_tmp"; then
+      print_err "依赖基线保存失败；已保留安装与恢复包。"; release_lock; return 1
+    fi
   fi
   # The lock lives outside BASE_DIR and stays held through every removal.
   printf 'deleting\n' >"$txn/stage" || { release_lock; return 1; }
@@ -952,7 +970,6 @@ uninstall_project() {
     print_err "二进制清理未完成；恢复命令：bash $txn/recover.sh"; release_lock; return 1
   fi
   print_info "保留系统依赖包；卸载恢复包不包含发行版包管理器状态。"
-  rm -f "${dep_receipt_tmp:-/nonexistent}" "${dep_baseline_tmp:-/nonexistent}" 2>/dev/null || true
   # Do not unlink the shared lock inode while another installer may be waiting.
   printf 'completed\n' >"$txn/stage" || { release_lock; return 1; }
   print_info "卸载恢复包已保留：$txn；恢复命令：bash $txn/recover.sh"

@@ -28,8 +28,9 @@ rm() {
   case " $* " in *" $BASE_DIR "*) [ -f "$TEMP/locked" ] || fail 'deletion lost lock'; [ "$MODE" != delete ] || return 1 ;; esac
   command rm "$@"
 }
+cp() { [ "$MODE" != receipt ] || return 1; command cp "$@"; }
 PROJECT_NAME=fixture
-for MODE in lock inventory tunnel sub service firewall delete success; do
+for MODE in lock inventory tunnel sub service firewall receipt delete success; do
   CASE="$TEMP/$MODE"; mkdir -p "$CASE/base" "$CASE/lib" "$CASE/bin" "$CASE/units"
   BASE_DIR="$CASE/base"; LIB_DIR="$CASE/lib"; INSTALL_BIN="$CASE/bin/sbm"
   SINGBOX_BIN="$CASE/bin/sing-box"; MTP_BIN_PATH="$CASE/bin/mtp"
@@ -38,6 +39,7 @@ for MODE in lock inventory tunnel sub service firewall delete success; do
   WATCHDOG_TARGET="$BASE_DIR/watchdog.sh"; LOCK_FILE="$TEMP/external.lock"
   SBM_UNINSTALL_BACKUP_ROOT="$CASE/backups"
   printf old >"$BASE_DIR/config"; printf old >"$LIB_DIR/module"
+  printf receipt >"$BASE_DIR/receipt"; printf baseline >"$BASE_DIR/baseline"
   printf old >"$INSTALL_BIN"; printf old >"$SINGBOX_BIN"; printf old >"$MTP_BIN_PATH"
   : >"$TEMP/messages"
   if uninstall_project; then [ "$MODE" = success ] || fail "$MODE unexpectedly succeeded"
@@ -56,4 +58,31 @@ for MODE in lock inventory tunnel sub service firewall delete success; do
     bash -n "$txn/recover.sh" || fail 'recovery script invalid'
   fi
 done
-printf 'uninstall-regressions: 8 lock/inventory/stop/cleanup/delete/success cases passed\n'
+printf 'uninstall-regressions: 9 lock/inventory/stop/receipt-copy/cleanup/delete/success cases passed\n'
+# Run the generated recovery entry against an actually held local flock.
+# Only privileged identity/path boundaries are replaced; no archive operation may run.
+mkdir -p "$TEMP/recovery-bin" "$TEMP/recovery-locks"
+cat >"$TEMP/recovery-bin/id" <<'STUB'
+#!/bin/sh
+printf 0
+STUB
+cat >"$TEMP/recovery-bin/stat" <<'STUB'
+#!/bin/sh
+if [ "$1" = -c ] && [ "$2" = %u ]; then printf 0; else /usr/bin/stat "$@"; fi
+STUB
+cat >"$TEMP/recovery-bin/tar" <<'STUB'
+#!/bin/sh
+touch "$RECOVERY_ARCHIVE_CALLED"
+exit 97
+STUB
+chmod 0755 "$TEMP/recovery-bin/"*
+sed "s|/run/lock|$TEMP/recovery-locks|g" "$txn/recover.sh" >"$TEMP/recover-blocked.sh"
+exec {held_recovery_fd}>"$TEMP/recovery-locks/singbox-manager.lock"
+flock -n "$held_recovery_fd"
+export RECOVERY_ARCHIVE_CALLED="$TEMP/archive-called"
+if PATH="$TEMP/recovery-bin:$PATH" SBM_RECOVERY_LOCK_TIMEOUT=1 bash "$TEMP/recover-blocked.sh" >"$TEMP/blocked-recovery.log" 2>&1; then fail locked_recovery_passed; fi
+[ ! -e "$RECOVERY_ARCHIVE_CALLED" ] || fail locked_recovery_touched_archive
+grep -q '恢复等待管理器锁超时' "$TEMP/blocked-recovery.log" || fail recovery_failed_before_lock_boundary
+flock -u "$held_recovery_fd"
+exec {held_recovery_fd}>&-
+printf 'uninstall-regressions: generated recovery blocks before archive inspection/extraction while lock held\n'

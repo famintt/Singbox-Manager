@@ -192,8 +192,8 @@ assert_eval_false "argo_required 无 Argo 环境/节点" 'unset argo; argo_requi
 mkdir -p "$(dirname "${CLOUDFLARED_BIN}")"
 printf '#!/bin/sh\n' >"${CLOUDFLARED_BIN}"
 chmod 0755 "${CLOUDFLARED_BIN}"
-assert_eval_true "无 Argo 时回收 cloudflared" 'unset argo; cleanup_unused_cloudflared'
-assert_eval_false "cloudflared 已被移除" '[ -e "${CLOUDFLARED_BIN}" ]'
+assert_eval_true "无 Argo 时保留其他管理器可能使用的 cloudflared" 'unset argo; cleanup_unused_cloudflared'
+assert_eval_true "cloudflared 共享文件仍保留" '[ -e "${CLOUDFLARED_BIN}" ]'
 
 # --- node_meta 单次 jq 批量字段（性能优化：nodes+secrets 合并取 25 字段） ---
 assert_eq "node_meta 协议" "vless-reality" "$(node_meta n1 | sed -n '1p')"
