@@ -466,11 +466,18 @@ cloudflared_runtime_version_ok() {
 install_cloudflared_candidate() {
   local version="$1" expected="$2" verify_mode="$3" asset="$4" tmpfile arch digest
   local -a urls=("https://github.com/cloudflare/cloudflared/releases/download/$version/$asset")
-  if [ "$verify_mode" = tofu ]; then
-    :
-  else
-    [ "$verify_mode" = sha256 ] && [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256。"; return 1; }
-  fi
+  case "$verify_mode" in
+    tofu)
+      [ "${CLOUDFLARED_ALLOW_TOFU:-1}" = 1 ] || { print_err "cloudflared 新版本尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU=0。"; return 1; }
+      ;;
+    pin|latest|sha256)
+      [[ "$expected" =~ ^[a-fA-F0-9]{64}$ ]] || { print_err "cloudflared 必须提供可信 SHA256（模式 ${verify_mode}）。"; return 1; }
+      ;;
+    *)
+      print_err "cloudflared 未知校验模式：${verify_mode}。"
+      return 1
+      ;;
+  esac
   [ -z "${CLOUDFLARED_MIRROR_BASE:-}" ] || urls+=("${CLOUDFLARED_MIRROR_BASE}/$asset")
   tmpfile="$(mktemp)" || return 1
   if ! download_file_multi "$tmpfile" "${urls[@]}"; then
@@ -538,7 +545,10 @@ install_cloudflared_bin() {
   arch="$(detect_arch)" || return 1
   asset="${CLOUDFLARED_ASSET[$arch]:-}"
   [ -n "$asset" ] || return 1
-  IFS='|' read -r version expected mode < <(cloudflared_resolve_target "$arch" "$asset")
+  local resolved rc
+  resolved="$(cloudflared_resolve_target "$arch" "$asset")"; rc=$?
+  [ "$rc" -eq 0 ] || { print_err "cloudflared 版本解析失败（通道或网络异常）。"; return 1; }
+  IFS='|' read -r version expected mode <<<"$resolved"
   [ -n "$mode" ] || { print_err "cloudflared 通道解析缺少模式字段（内部错误）。"; return 1; }
   [[ "$version" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+$ ]] || return 1
   case "$mode" in
@@ -765,9 +775,16 @@ uninstall_project() {
 
   # BUG-06：卸载只能清理本实例资源。旧实现的 pkill -x darkhttpd 会顺带杀掉
   # 宿主机上其他项目（其他管理器/静态站点）的 darkhttpd，属跨实例破坏。
-  sub_stop || true
-  stop_service || true
+  # 停止失败时不得继续删除文件：状态未知时删除会留下无法解释的残留。
+  local stop_failed=0
+  sub_stop || stop_failed=1
+  stop_service || stop_failed=1
   socks5_whitelist_cleanup || true
+  if [ "$stop_failed" -ne 0 ]; then
+    print_err "停止订阅/服务失败，已保留安装文件与配置，未执行删除。请先手工确认进程状态后重试。"
+    release_lock
+    return 1
+  fi
 
   if systemd_available; then
     systemctl disable --now "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || true

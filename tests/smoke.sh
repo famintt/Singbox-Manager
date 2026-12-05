@@ -1228,6 +1228,11 @@ assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.gith
 
 # --- cloudflared 跟随最新版通道 ---
 assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${UPSTREAM_ENV}"'
+assert_eval_true "cloudflared 候选接受 pin/latest 模式" 'grep -q "pin|latest|sha256" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "cloudflared 解析失败可感知" 'grep -q "cloudflared 版本解析失败" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "停止失败直接传播" 'awk "/^stop_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "停止 \${SERVICE_NAME} 失败"'
+assert_eval_true "卸载聚合停止失败" 'grep -q "stop_failed" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "网页默认追加式安装" 'grep -q "value=\"ins\" selected" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "TOFU 分支记录摘要" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q cloudflared_record_digest'
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'

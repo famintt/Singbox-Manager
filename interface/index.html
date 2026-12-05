@@ -672,8 +672,8 @@
         <div class="row">
           <label>执行动作</label>
           <select id="sbm-tail">
+            <option value="ins" selected>ins · 追加式安装（保留已有节点，追加新节点）</option>
             <option value="rep">rep · 覆盖式安装（清空已有节点后按上方配置重建）</option>
-            <option value="ins">ins · 追加式安装（保留已有节点，追加新节点）</option>
           </select>
         </div>
         <div class="row">
@@ -888,7 +888,7 @@
 
   /* ---------------- 命令生成 ---------------- */
   function buildSbm() {
-    var tail = val('sbm-tail') || 'rep';
+    var tail = val('sbm-tail') || 'ins';
     var envs = [];
     // MTProxy：独立 Go 版，端口变量 mtpt；与下方 sing-box 协议无关
     if (val('mtp-mode') === 'on') {

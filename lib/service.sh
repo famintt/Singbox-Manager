@@ -485,9 +485,9 @@ stop_service() {
   fi
   if systemd_available; then
     if ! systemctl stop "${SERVICE_NAME}" >/dev/null 2>&1; then
-      if systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
-        return 1
-      fi
+      # 不用失败的 is-active 查询当作“已停止”的证据：查询本身报错同样非零。
+      print_err "停止 ${SERVICE_NAME} 失败（systemctl stop 返回非零）。"
+      return 1
     fi
   elif openrc_available; then
     rc-service "${SERVICE_NAME}" stop >/dev/null 2>&1 || true
