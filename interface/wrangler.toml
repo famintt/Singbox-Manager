@@ -1,8 +1,9 @@
 name = "sbm"
 main = "worker.js"
-compatibility_date = "2024-09-23"
+compatibility_date = "2026-07-08"
+workers_dev = true
 
-# 可选：绑定自定义域名
-# routes = [
-#   { pattern = "sbm-interface.example.com", custom_domain = true }
-# ]
+# 在线命令生成器的自定义域名
+routes = [
+  { pattern = "sbm.1733.dpdns.org", custom_domain = true }
+]
