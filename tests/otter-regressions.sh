@@ -7,6 +7,7 @@ declare -a CHILDREN=()
 cleanup() { local pid; for pid in "${CHILDREN[@]}"; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done; rm -rf -- "$TEMP"; }
 trap cleanup EXIT
 BASE_DIR="$TEMP/state"; SBM_TEST_MODE=1
+SBM_TEST_OTTER_BINARY_BYPASS=1
 source "$ROOT/lib/env.sh"
 source "$ROOT/lib/argo.sh"
 source "$ROOT/lib/otter.sh"
@@ -32,6 +33,18 @@ flock -n "$TEMP/lock" true || fail inherited_lock
 other=$!; CHILDREN+=("$other")
 sleep 0.1
 ! otter_proc_matches "$other" own || fail foreign_config
+# Atomic replacement preserves running inode identities until the next restart.
+printf '%s\n' '#!/bin/sh' 'echo otter-server 0.2.7' >"$TEMP/new-static"
+TEST_STATIC_SUM="$(sha256sum "$TEMP/new-static" | awk '{print $1}')"
+otter_static_sha256() { printf '%s\n' "$TEST_STATIC_SUM"; }
+curl() { local out='' previous='' arg; for arg in "$@"; do [ "$previous" != -o ] || out="$arg"; previous="$arg"; done; cp "$TEMP/new-static" "$out"; }
+SBM_TEST_OTTER_BINARY_BYPASS=0
+! otter_binary_ready || fail stale_binary_ready
+otter_install_binary >/dev/null || fail live_atomic_upgrade
+otter_binary_ready || fail upgraded_binary_ready
+kill -0 "$own" && kill -0 "$other" || fail upgrade_stopped_process
+otter_proc_matches "$own" own && otter_proc_matches "$other" other || fail replaced_inode_identity
+unset -f curl
 sleep 60 & unrelated=$!; CHILDREN+=("$unrelated")
 printf '%s\n' "$unrelated" >"$(otter_node_file own pid)"
 otter_node_running own || fail legacy_shell_pid_adoption

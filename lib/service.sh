@@ -93,8 +93,10 @@ kill_pid_file() {
 }
 
 compute_go_mem_limit_mb() {
-  local role="${1:-core}" total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct _tag protocol _port _mode cores=1
-  total_mb=$(( $(effective_memory_kb) / 1024 ))
+  local role="${1:-core}" total_kb total_mb reserve pool count=0 sidecars=0 sub_mb=0 core_mb argo_mb pct _tag protocol _port _mode cores=1
+  total_kb="$(effective_memory_kb)" || return 1
+  [[ "$total_kb" =~ ^[1-9][0-9]*$ ]] || return 1
+  total_mb=$((total_kb / 1024))
   [ "$total_mb" -gt 0 ] || return 1
   # Reserve OS/native allocations first; divide the remaining Go budget across all tunnels.
   reserve=$((total_mb / 4)); [ "$reserve" -ge 32 ] || reserve=32
@@ -117,6 +119,9 @@ compute_go_mem_limit_mb() {
   [ "$pool" -ge 24 ] || { print_err "系统及侧车预留后内存不足。"; return 1; }
   pct="${SBM_GOMEM_LIMIT_PCT:-60}"
   [[ "$pct" =~ ^[1-9][0-9]?$ ]] && [ "$pct" -le 85 ] || return 1
+  # A single process must also leave headroom below the remaining native/RSS
+  # allowance. Splitting Argo and core budgets never spends the reserved share.
+  pool=$((pool * 85 / 100))
   if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100 / cores)); argo_mb=$(((pool - core_mb * cores) / count))
   else core_mb=$((pool / cores)); argo_mb=0; fi
   if [ "$core_mb" -lt 24 ] || { [ "$count" -gt 0 ] && [ "$argo_mb" -lt 16 ]; }; then
@@ -166,9 +171,29 @@ ensure_service_identity() {
   [ "$(id -g singbox-manager)" = "$gid" ] || return 1
 }
 
+service_ensure_parent_traversal() {
+  local dir parent mode
+  [ -n "${BASE_DIR:-}" ] || return 1
+  dir="${BASE_DIR}"
+  while :; do
+    parent="$(dirname "${dir}")"
+    [ "${parent}" != "${dir}" ] || break
+    dir="${parent}"
+    [ "${dir}" != "/" ] || break
+    [ -d "${dir}" ] || { print_err "父目录不存在：${dir}"; return 1; }
+    mode="$(stat -c '%a' "${dir}" 2>/dev/null)" || { print_err "无法读取目录权限：${dir}"; return 1; }
+    case "${mode: -1}" in
+    1 | 3 | 5 | 7) continue ;;
+    esac
+    print_warn "父目录 ${dir} 权限 ${mode} 阻止服务用户穿越，已改为 $(printf '%o' "$((8#${mode} | 1))")。"
+    chmod o+x "${dir}" || { print_err "无法为服务用户放开父目录穿越：${dir}"; return 1; }
+  done
+}
+
 prepare_service_permissions() {
   [ "${SBM_TEST_MODE:-0}" != 1 ] || return 0
   ensure_service_identity || return 1
+  service_ensure_parent_traversal || return 1
   local path
   for path in "$BASE_DIR" "$CERT_DIR" "$LOG_DIR" "$RUNTIME_DIR" "$CONFIG_FILE"; do
     [ ! -L "$path" ] || { print_err "服务路径不可为符号链接：$path"; return 1; }
@@ -189,17 +214,14 @@ prepare_service_permissions() {
 create_systemd_units() {
   prepare_service_permissions || return 1
   local mem_line=""
-  local mem_limit gogc_line memory_high_line memory_max_line nofile_line
+  local mem_limit gc_value gogc_line memory_high_line memory_max_line nofile_line
   local mem_high mem_max
   mem_limit="$(go_mem_limit_value core)" || return 1
   if [ -n "${mem_limit}" ]; then
     mem_line="Environment=GOMEMLIMIT=${mem_limit}"
   fi
-  # P5：GOGC=off 彻底关闭逃逸堆目标（可选）；MemoryHigh/MemoryMax 软硬内存上限（可选）
-  gogc_line=""
-  if go_gc_requested; then
-    gogc_line="Environment=GOGC=off"
-  fi
+  gc_value="$(resource_go_gc_value)" || return 1
+  gogc_line="Environment=GOGC=$gc_value"
   mem_high="$(manager_env_or_setting "mem_high_mb")"
   mem_max="$(manager_env_or_setting "mem_max_mb")"
   memory_high_line=""
@@ -318,16 +340,15 @@ create_openrc_units() {
   prepare_service_permissions || return 1
   command_exists setpriv || { print_err "OpenRC 专用用户启动需要 util-linux setpriv。"; return 1; }
   local mem_line gogc_line
-  local mem_limit
+  local mem_limit gc_value
   mem_line=""
   gogc_line=""
   mem_limit="$(go_mem_limit_value core)" || return 1
   if [ -n "${mem_limit}" ]; then
     mem_line="export GOMEMLIMIT=${mem_limit}"
   fi
-  if go_gc_requested; then
-    gogc_line="export GOGC=off"
-  fi
+  gc_value="$(resource_go_gc_value)" || return 1
+  gogc_line="export GOGC=$gc_value"
 
   cat >"${OPENRC_SERVICE_FILE}" <<EOF
 #!/sbin/openrc-run
@@ -572,8 +593,8 @@ ensure_low_memory_guard() {
   [ -n "${total_kb}" ] || return 0
   avail_mb=$((total_kb / 1024))
   if [ "${avail_mb}" -lt "${low_mb}" ]; then
-    print_warn "检测到低内存环境（约 ${avail_mb}MB < ${low_mb}MB）：已为 sing-box/cloudflared 设置 GOMEMLIMIT 软上限并强制 cloudflared http2 模式。"
-    print_warn "建议少开协议节点、避免同时开启多个 Argo 节点；隧道进程内存尖峰靠 Go 软上限抑制。"
+    print_warn "检测到低内存环境（约 ${avail_mb}MB < ${low_mb}MB）：为 sing-box/cloudflared 分配共享 GOMEMLIMIT 预算，启用更积极的 GC，并使用 cloudflared http2 模式。"
+    print_warn "GOMEMLIMIT 是 Go 内存软目标；建议减少协议节点与同时运行的 Argo 隧道，预留系统及网络缓冲空间。"
   fi
 }
 
@@ -688,8 +709,9 @@ start_service() {
   # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
   stop_service || return 1
   socks5_whitelist_apply || { print_err "SOCKS5 白名单应用失败，服务保持停止。"; return 1; }
-  local mem_limit attempt
+  local mem_limit gc_value attempt
   mem_limit="$(go_mem_limit_value core)" || return 1
+  gc_value="$(resource_go_gc_value)" || return 1
   if systemd_available; then
     if [ "${SBM_TEST_MODE:-0}" != 1 ]; then create_systemd_units || return 1; fi
     systemctl daemon-reload || return 1
@@ -712,7 +734,7 @@ start_service() {
   else
     local -a env_prefix=()
     [ -z "$mem_limit" ] || env_prefix+=(GOMEMLIMIT="$mem_limit")
-    if go_gc_requested; then env_prefix+=(GOGC=off); fi
+    env_prefix+=(GOGC="$gc_value")
     command_exists setpriv || { print_err "专用账户启动需要 util-linux setpriv。"; return 1; }
     (exec_without_manager_lock env "${env_prefix[@]}" setpriv --reuid=singbox-manager --regid=singbox-manager --init-groups \
       --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs \

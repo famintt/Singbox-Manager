@@ -290,10 +290,21 @@ def run(root, binary):
                 except (OSError, http.client.HTTPException, AssertionError) as exc:
                     error, accepted = str(exc), False
                 text = client.text()
+                # The socket can close before the core writes its verifier
+                # error. Wait for that evidence without retrying the request
+                # or accepting a transport timeout as proof of rejection.
+                verifier_pattern = r"certificate|x509|hash|pin|public key|authentication|authenticat|incorrect user name or password"
+                if expectation == "reject" and not accepted:
+                    deadline = time.monotonic() + 2
+                    while not re.search(verifier_pattern, text, re.I) and time.monotonic() < deadline:
+                        if client.process.poll() is not None:
+                            break
+                        time.sleep(0.01)
+                        text = client.text()
                 reached = any(request["path"] == path for request in seen)
                 row.update(accepted=accepted, http_reached=reached, error=error,
                            tls=copy.deepcopy(outbound.get("tls")), elapsed_ms=round((time.monotonic() - started) * 1000))
-                row["verifier_log"] = [line for line in text.splitlines() if re.search(r"certificate|x509|hash|pin|public key|authentication|authenticat|incorrect user name or password", line, re.I)][-4:]
+                row["verifier_log"] = [line for line in text.splitlines() if re.search(verifier_pattern, line, re.I)][-4:]
                 if expectation == "pass":
                     if not accepted or not reached:
                         raise AssertionError("HTTP path failed: " + str(error) + "; core=" + text[-2000:])

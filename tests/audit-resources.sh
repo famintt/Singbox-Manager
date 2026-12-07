@@ -36,3 +36,26 @@ rm "$RESOURCE_PROC_ROOT/self/mountinfo"
 [ "$(effective_memory_kb)" = 262144 ]
 resource_memory_snapshot | grep -Fx 'status=unknown-or-partial'
 printf 'resource audit: v2 parent/child/high, bind root, namespace, v1 unlimited, unknown passed\n'
+# A normal bare-metal hierarchy can exempt the real root from memory limits.
+# Its visible absence is not an unknown container limit.
+printf '0::/\n' >"$RESOURCE_PROC_ROOT/self/cgroup"
+printf '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n' >"$RESOURCE_PROC_ROOT/self/mountinfo"
+rm -f "$RESOURCE_FS_ROOT/sys/fs/cgroup/memory.max" "$RESOURCE_FS_ROOT/sys/fs/cgroup/memory.limit_in_bytes"
+[ "$(effective_memory_kb)" = 1048576 ]
+resource_memory_snapshot | grep -Fx 'status=visible'
+# An unrelated later mountinfo row must not replace the selected cgroup root.
+printf '0::/container\n' >"$RESOURCE_PROC_ROOT/self/cgroup"
+printf '1 0 0:1 /container /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 0 0:2 / /mnt rw - tmpfs tmpfs rw\n' >"$RESOURCE_PROC_ROOT/self/mountinfo"
+mkdir -p "$RESOURCE_FS_ROOT/sys/fs/cgroup"; rm -f "$RESOURCE_FS_ROOT/sys/fs/cgroup/memory.max"
+[ "$(effective_memory_kb)" = 262144 ]
+resource_memory_snapshot | grep -Fx 'status=unknown-or-partial'
+# The no-limit root exception applies only when the chosen cgroup mount itself is root.
+printf '0::/\n' >"$RESOURCE_PROC_ROOT/self/cgroup"
+printf '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 0 0:2 /different /mnt rw - tmpfs tmpfs rw\n' >"$RESOURCE_PROC_ROOT/self/mountinfo"
+[ "$(effective_memory_kb)" = 1048576 ]
+resource_memory_snapshot | grep -Fx 'status=visible'
+# A system without a mounted memory hierarchy uses the host capacity, too.
+: >"$RESOURCE_PROC_ROOT/self/cgroup"
+: >"$RESOURCE_PROC_ROOT/self/mountinfo"
+[ "$(effective_memory_kb)" = 1048576 ]
+printf 'resource audit: visible root without memory limits and no memory hierarchy passed\n'

@@ -518,12 +518,13 @@ launch_cloudflared() {
   local log_file="$1"
   shift
   local -a argv=("${CLOUDFLARED_BIN}" tunnel --no-autoupdate --protocol http2 --edge-ip-version "$(argo_edge_ip_version)")
-  local mem_limit
+  local mem_limit gc_value
   mem_limit="$(go_mem_limit_value argo)" || return 1
+  gc_value="$(resource_go_gc_value)" || return 1
   if [ -n "${mem_limit}" ]; then
-    (exec_without_manager_lock env GOMEMLIMIT="${mem_limit}" "${argv[@]}" "$@") >>"${log_file}" 2>&1 </dev/null &
+    (exec_without_manager_lock env GOMEMLIMIT="${mem_limit}" GOGC="$gc_value" "${argv[@]}" "$@") >>"${log_file}" 2>&1 </dev/null &
   else
-    (exec_without_manager_lock "${argv[@]}" "$@") >>"${log_file}" 2>&1 </dev/null &
+    (exec_without_manager_lock env GOGC="$gc_value" "${argv[@]}" "$@") >>"${log_file}" 2>&1 </dev/null &
   fi
   CLOUDFLARED_LAST_PID=$!
   printf '%s' "${CLOUDFLARED_LAST_PID}"

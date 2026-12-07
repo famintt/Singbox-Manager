@@ -64,7 +64,7 @@ jq -e '
   all(.inbounds[]; (has("tcp_keep_alive_interval")|not) and (if has("tcp_keep_alive") then .tcp_keep_alive|type=="string" else true end)) and
   ([.inbounds[]|select(.type=="snell")|.version]|sort)==[5,6] and
   ([.inbounds[]|select(.tag=="hy2")][0].bbr_profile)=="conservative" and
-  ([.inbounds[]|select(.tag=="tuic")][0]|has("zero_rtt_handshake")|not) and
+  ([.inbounds[]|select(.tag=="tuic")][0].zero_rtt_handshake == true) and
   .experimental.clash_api.external_controller != null and
   all(.dns.servers[]; has("type") and (has("address")|not))' "$CONFIG_FILE" >/dev/null
 printf 'PASS: 11 fresh protocol fixtures render and pass real 1.14.0 check.\n'

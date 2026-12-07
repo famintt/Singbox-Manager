@@ -170,6 +170,46 @@ test('initially inactive fields are disabled and val excludes retained values', 
   absent(page.command(), [...wsKeys, ...argoKeys]);
 });
 
+test('Otter window profile starts automatic and follows the active Otter port', async () => {
+  const page = loadPage();
+  assert.equal(page.get('ot_quic_window').value, 'auto');
+  assert.equal(page.get('ot_quic_window').disabled, true);
+  assert.equal(page.get('otter-extra').style.display, 'none');
+  await page.change('otpt', '24444');
+  assert.equal(page.get('ot_quic_window').disabled, false);
+  assert.equal(page.get('otter-extra').style.display, '');
+  assert.match(page.command(), /otpt=24444/);
+  assert.match(page.command(), /ot_quic_window='auto'/);
+  for (const profile of ['default', 'high']) {
+    await page.change('ot_quic_window', profile);
+    assert.ok(page.command().includes(`ot_quic_window='${profile}'`));
+  }
+  await page.change('otpt', '');
+  assert.equal(page.get('ot_quic_window').disabled, true);
+  assert.equal(page.get('ot_quic_window').value, 'high');
+  absent(page.command(), ['otpt', 'ot_quic_window']);
+  await page.change('otpt', '24444');
+  assert.match(page.command(), /ot_quic_window='high'/);
+  await page.change('ot_quic_window', 'auto');
+  assert.match(page.command(), /ot_quic_window='auto'/);
+});
+
+test('Otter window profile imports with its port and cannot escape the active profile choices', async () => {
+  const page = loadPage();
+  for (const profile of ['auto', 'default', 'high']) {
+    page.api.applyCommandText(`otpt=24444 ot_quic_window='${profile}' name='HK-Otter' sbm ins`);
+    assert.equal(page.get('ot_quic_window').value, profile);
+    assert.equal(page.get('ot_quic_window').disabled, false);
+    assert.equal(page.get('name').value, 'HK-Otter');
+    assert.ok(page.command().includes(`ot_quic_window='${profile}'`));
+  }
+  page.set('otpt', ''); // Builder must gate retained values before UI sync runs.
+  absent(page.command(), ['otpt', 'ot_quic_window']);
+  await page.change('otpt', '24444');
+  page.set('ot_quic_window', 'unexpected');
+  absent(page.command(), ['ot_quic_window']);
+});
+
 test('fill then disable then copy excludes all retained ports and fixed credentials', async () => {
   const page = await configuredPage();
   assert.match(page.command(), /wspt=2443/);

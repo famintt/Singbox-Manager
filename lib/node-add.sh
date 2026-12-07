@@ -382,20 +382,20 @@ add_hy2() {
   password="$(prompt_optional_value "密码（留空自动生成）")"
   password="${password:-$(generate_hex 8)}"
   tls_server="$(prompt_tls_sni)"
-  # L3：带宽须为正整数（留空=默认 200，0=不限速），非数字/负数直接拒收重输；
+  # 带宽须为非负整数；留空或 0 使用自适应 BBR，显式值继续保留。
   # 非数字会被 jq --argjson 当成非法 JSON 中断，必须在此拦截。
-  up_mbps="$(prompt_optional_value "上行带宽 Mbps（留空=默认 200，0=不限速）")"
-  while [ -n "${up_mbps}" ] && ! [[ "${up_mbps}" =~ ^[0-9]+$ ]]; do
+  up_mbps="$(prompt_optional_value "上行带宽 Mbps（留空或 0=自适应 BBR）")"
+  while [ -n "${up_mbps}" ] && ! [[ "${up_mbps}" =~ ^[0-9]{1,9}$ ]]; do
     print_warn "上行带宽应为非负整数（Mbps）。"
-    up_mbps="$(prompt_optional_value "上行带宽 Mbps（留空=默认 200，0=不限速）")"
+    up_mbps="$(prompt_optional_value "上行带宽 Mbps（留空或 0=自适应 BBR）")"
   done
-  up_mbps="${up_mbps:-200}"
-  down_mbps="$(prompt_optional_value "下行带宽 Mbps（留空=默认 200，0=不限速）")"
-  while [ -n "${down_mbps}" ] && ! [[ "${down_mbps}" =~ ^[0-9]+$ ]]; do
+  up_mbps="${up_mbps:-0}"; up_mbps=$((10#$up_mbps))
+  down_mbps="$(prompt_optional_value "下行带宽 Mbps（留空或 0=自适应 BBR）")"
+  while [ -n "${down_mbps}" ] && ! [[ "${down_mbps}" =~ ^[0-9]{1,9}$ ]]; do
     print_warn "下行带宽应为非负整数（Mbps）。"
-    down_mbps="$(prompt_optional_value "下行带宽 Mbps（留空=默认 200，0=不限速）")"
+    down_mbps="$(prompt_optional_value "下行带宽 Mbps（留空或 0=自适应 BBR）")"
   done
-  down_mbps="${down_mbps:-200}"
+  down_mbps="${down_mbps:-0}"; down_mbps=$((10#$down_mbps))
   cert_bundle="$(prompt_certificate_bundle "$tag" "$tls_server")"
   cert_mode="${cert_bundle%%|*}"
   cert_file="${cert_bundle#*|}"

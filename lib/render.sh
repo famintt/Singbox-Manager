@@ -257,7 +257,27 @@ _fmt_mbps() {
   printf '%s Mbps' "${_mbps}"
 }
 
+render_quic_windows() {
+  if [ -n "${__render_quic_windows:-}" ]; then
+    printf '%s\n' "$__render_quic_windows"
+    return 0
+  fi
+  local memory
+  memory="$(effective_memory_kb)" || return 1
+  [[ "$memory" =~ ^[0-9]+$ ]] || memory=131072
+  if [ "$memory" -ge 524288 ]; then
+    printf '16777216 67108864\n'
+  elif [ "$memory" -ge 262144 ]; then
+    printf '8388608 33554432\n'
+  else
+    printf '4194304 8388608\n'
+  fi
+}
+
 render_config() {
+  # The first QUIC node fills this render's capacity/policy cache. TCP-only
+  # renders do no memory probing; later nodes reuse values without subshells.
+  local __render_capacity_cache=1 __render_quic_stream='' __render_quic_conn='' __render_tuic_zero_rtt=''
   local inbounds_json tmp tags dns_object experimental_object __tfo __tka_iv
   dns_object="$(render_dns_object)" || return 1
   migrate_custom_certificates || return 1
@@ -331,7 +351,7 @@ render_config() {
     print_err "sing-box check 失败，已拒绝覆盖现有配置（旧配置保留）。"
     return 1
   fi
-  if ! settings_persist_environment dns_servers bbr_profile; then
+  if ! settings_persist_environment dns_servers bbr_profile tuic_zero_rtt; then
     rm -f "${tmp}"
     return 1
   fi
@@ -397,7 +417,7 @@ node_meta_array() {
 render_inbound_for_tag() {
   local tag="$1"
   local protocol name port uuid password cert_file key_file ws_path reality_server tls_server
-  local up_mbps down_mbps __bbr_profile private_key short_id snell_version
+  local up_mbps down_mbps __bbr_profile private_key short_id snell_version __zero_rtt __quic_stream __quic_conn
   local __tfo="${2:-}" __tka_iv="${3:-}"
 
   # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
@@ -611,7 +631,23 @@ render_inbound_for_tag() {
         }'
     ;;
   tuic-v5)
-    # The pinned TUIC inbound has no zero_rtt_handshake switch; do not emit it.
+    if [ -n "${__render_tuic_zero_rtt:-}" ]; then
+      __zero_rtt="$__render_tuic_zero_rtt"
+    else
+      case "$(manager_env_or_setting "tuic_zero_rtt" "1")" in
+      0 | off | false | no) __zero_rtt=false ;;
+      *) __zero_rtt=true ;;
+      esac
+      [ "${__render_capacity_cache:-0}" != 1 ] || __render_tuic_zero_rtt="$__zero_rtt"
+    fi
+    if [ -n "${__render_quic_stream:-}" ] && [ -n "${__render_quic_conn:-}" ]; then
+      __quic_stream="$__render_quic_stream"; __quic_conn="$__render_quic_conn"
+    else
+      read -r __quic_stream __quic_conn <<<"$(render_quic_windows)"
+      if [ "${__render_capacity_cache:-0}" = 1 ]; then
+        __render_quic_stream="$__quic_stream"; __render_quic_conn="$__quic_conn"
+      fi
+    fi
     jq -n \
       --arg tag "$tag" \
       --arg name "$name" \
@@ -619,6 +655,9 @@ render_inbound_for_tag() {
       --arg password "$password" \
       --arg cert_file "$cert_file" \
       --arg key_file "$key_file" \
+      --argjson zero_rtt "$__zero_rtt" \
+      --argjson stream_window "$__quic_stream" \
+      --argjson conn_window "$__quic_conn" \
       --argjson port "$port" '{
           type: "tuic",
           tag: $tag,
@@ -626,6 +665,9 @@ render_inbound_for_tag() {
           listen_port: $port,
           users: [{ name: $name, uuid: $uuid, password: $password }],
           congestion_control: "bbr",
+          zero_rtt_handshake: $zero_rtt,
+          stream_receive_window: $stream_window,
+          connection_receive_window: $conn_window,
           tls: {
             enabled: true,
             alpn: ["h3"],
@@ -635,12 +677,20 @@ render_inbound_for_tag() {
         }'
     ;;
   hy2)
-    up_mbps="${up_mbps:-200}"
-    down_mbps="${down_mbps:-200}"
+    up_mbps="${up_mbps:-0}"
+    down_mbps="${down_mbps:-0}"
     # 全局 bbr_profile：aggressive|standard|conservative（sing-box 1.14.0+），空=默认
     __bbr_profile="$(manager_env_or_setting "bbr_profile")" || return 1
     settings_validate_value bbr_profile "$__bbr_profile" || return 1
-    # 默认上下行 200 Mbps（未显式设置时）；bbr_profile 留空用 sing-box 默认
+    if [ -n "${__render_quic_stream:-}" ] && [ -n "${__render_quic_conn:-}" ]; then
+      __quic_stream="$__render_quic_stream"; __quic_conn="$__render_quic_conn"
+    else
+      read -r __quic_stream __quic_conn <<<"$(render_quic_windows)"
+      if [ "${__render_capacity_cache:-0}" = 1 ]; then
+        __render_quic_stream="$__quic_stream"; __render_quic_conn="$__quic_conn"
+      fi
+    fi
+    # 未设置带宽时使用核心的自适应 BBR；仅显式值启用固定带宽模式。
     jq -n \
       --arg tag "$tag" \
       --arg name "$name" \
@@ -650,12 +700,16 @@ render_inbound_for_tag() {
       --argjson up_mbps "${up_mbps:-0}" \
       --argjson down_mbps "${down_mbps:-0}" \
       --arg bbr_profile "${__bbr_profile}" \
+      --argjson stream_window "$__quic_stream" \
+      --argjson conn_window "$__quic_conn" \
       --argjson port "$port" '{
           type: "hysteria2",
           tag: $tag,
           listen: "::",
           listen_port: $port,
           users: [{ name: $name, password: $password }],
+          stream_receive_window: $stream_window,
+          connection_receive_window: $conn_window,
           tls: {
             enabled: true,
             alpn: ["h3"],

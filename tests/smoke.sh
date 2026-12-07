@@ -704,11 +704,11 @@ assert_eval_true "tcp_fast_open=true 渲染进 inbound" 'jq -e ".tcp_fast_open =
 assert_eval_true "WS inbound 带 0-RTT early data 字段" 'jq -e ".transport.max_early_data == 2048 and .transport.early_data_header_name == \"Sec-WebSocket-Protocol\"" "${tmpcfg}" >/dev/null'
 rm -f "${tmpcfg}"
 
-# P1：HY2 无 up/down 字段 -> 渲染时回退默认 200 Mbps
+# P1：HY2 无 up/down 字段 -> 保留核心自适应 BBR，不隐式限速
 tmpcfg="$(mktemp "${TEST_ROOT}/cfg.XXXXXX")"
 render_inbound_for_tag nhyu >"${tmpcfg}" 2>/dev/null
-assert_eval_true "HY2 未设置带宽时写默认 up_mbps=200" 'jq -e ".up_mbps == 200" "${tmpcfg}" >/dev/null'
-assert_eval_true "HY2 未设置带宽时写默认 down_mbps=200" 'jq -e ".down_mbps == 200" "${tmpcfg}" >/dev/null'
+assert_eval_true "HY2 未设置带宽时不写 up_mbps" 'jq -e "has(\"up_mbps\") | not" "${tmpcfg}" >/dev/null'
+assert_eval_true "HY2 未设置带宽时不写 down_mbps" 'jq -e "has(\"down_mbps\") | not" "${tmpcfg}" >/dev/null'
 rm -f "${tmpcfg}"
 
 # P1：填写带宽时仍正确写入（含 0-RTT WS 渲染）
@@ -724,7 +724,7 @@ json_set_record "${NODES_FILE}" "ntic" '{"protocol":"tuic-v5","name":"TUIC-ZRTT"
 json_set_record "${SECRETS_FILE}" "ntic" '{"uuid":"uz","password":"pz"}'
 tmpcfg="$(mktemp "${TEST_ROOT}/cfg.XXXXXX")"
 render_inbound_for_tag ntic >"${tmpcfg}" 2>/dev/null
-assert_eval_true "B1 TUIC 不携带 zero_rtt 字段" 'jq -e "(has(\"zero_rtt_handshake\") | not) and .congestion_control == \"bbr\"" "${tmpcfg}" >/dev/null'
+assert_eval_true "B1 TUIC 默认开启 0-RTT" 'jq -e ".zero_rtt_handshake == true and .congestion_control == \"bbr\"" "${tmpcfg}" >/dev/null'
 assert_eval_true "B1 TUIC 不携带 TCP keepalive 字段" 'jq -e "has(\"tcp_keep_alive\") | not" "${tmpcfg}" >/dev/null'
 rm -f "${tmpcfg}"
 
@@ -757,8 +757,7 @@ assert_eval_true "B4 混入非法源不产生默认 DNS" '[ ! -s "${TEST_ROOT}/d
 # --- A2：并行端口探活（桩函数：存活端口=11111 置于最后；死端口 sleep 超时后失败） ---
 assert_eval_true "A2 并行探活：存活端口在最后仍快速返回真（串行≈2s/并行≈1s）" '
   ( probe_tcp_port() { [ "$2" = "11111" ] && return 0; sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\npc\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) case "$1" in pa|pb) printf "22222" ;; pc) printf "11111" ;; *) return 1 ;; esac ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\t\npb\tvless-reality\t22222\t\npc\tvless-reality\t11111\t\n"; }
     SBM_PROBE_TIMEOUT_S=1
     SECONDS=0
     if any_node_port_alive; then rc=0; else rc=1; fi
@@ -766,15 +765,13 @@ assert_eval_true "A2 并行探活：存活端口在最后仍快速返回真（�
 '
 assert_eval_false "A2 并行探活：全部死端口快速失败" '
   ( probe_tcp_port() { sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) printf "22222" ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\t\npb\tvless-reality\t22222\t\n"; }
     SBM_PROBE_TIMEOUT_S=1
     if any_node_port_alive; then exit 0; else exit 1; fi )
 '
 assert_eval_true "A2 串行回退：存活端口返回真" '
   ( probe_tcp_port() { [ "$2" = "11111" ] && return 0; sleep "${3:-2}"; return 1; }
-    iter_node_tags() { printf "pa\npb\n"; }
-    node_value() { case "$2" in protocol) printf "vless-reality"; return 0 ;; port) case "$1" in pb) printf "11111" ;; *) printf "22222" ;; esac ;; *) return 1 ;; esac; }
+    node_meta_bulk() { printf "pa\tvless-reality\t22222\t\npb\tvless-reality\t11111\t\n"; }
     SBM_PROBE_PARALLEL=0
     if any_node_port_alive; then exit 0; else exit 1; fi )
 '
@@ -868,38 +865,39 @@ assert_eq "fq initial_quantum 默认 90140" "90140" "$(
   net_tune_values
   printf '%s' "${NET_TUNE_FQ_INITIAL_QUANTUM}"
 )"
-assert_eq "tcp 缓冲 128MB 机器为 16MB" "16777216" "$(
+assert_eq "socket 缓冲 128MB 机器为 4MB" "4194304" "$(
   unset -v net_tune_buffer_mb
   NET_TUNE_MEM_KB=131072
   net_tune_values
   printf '%s' "${NET_TUNE_TCP_RMEM_MAX}"
 )"
-assert_eq "tcp 缓冲 256MB 机器为 32MB" "33554432" "$(
+assert_eq "socket 缓冲 256MB 机器为 8MB" "8388608" "$(
   unset -v net_tune_buffer_mb
   NET_TUNE_MEM_KB=262144
   net_tune_values
   printf '%s' "${NET_TUNE_TCP_WMEM_MAX}"
 )"
-assert_eq "tcp_mem 128MB 安全公式" "2048 4096 8192" "$(
+assert_eq "tcp_mem 128MB 安全公式" "1024 2048 4096" "$(
   NET_TUNE_MEM_KB=131072
   net_tune_tcp_mem_pages
 )"
-assert_eq "tcp_mem 256MB 安全公式" "4096 8192 16384" "$(
+assert_eq "tcp_mem 256MB 安全公式" "2048 4096 8192" "$(
   NET_TUNE_MEM_KB=262144
   net_tune_tcp_mem_pages
 )"
-assert_eq "tcp_mem 大内存上限封顶 128MB" "8192 16384 32768" "$(
+assert_eq "tcp_mem 大内存上限封顶 64MB" "4096 8192 16384" "$(
   NET_TUNE_MEM_KB=1048576
   net_tune_tcp_mem_pages
 )"
-assert_eq "tcp 缓冲可显式覆写" "20971520" "$(
+assert_eq "socket 缓冲显式值受有效内存上限约束" "4194304" "$(
   net_tune_buffer_mb=20
   NET_TUNE_MEM_KB=131072
   net_tune_values
   printf '%s' "${NET_TUNE_TCP_RMEM_MAX}"
 )"
-assert_eq "tcp_limit_output 默认 4MB" "4194304" "$(
+assert_eq "tcp_limit_output 128MB 默认 1MB" "1048576" "$(
   unset net_tune_tcp_limit_output_bytes
+  NET_TUNE_MEM_KB=131072
   net_tune_values
   printf '%s' "${NET_TUNE_TCP_LIMIT_OUTPUT_BYTES}"
 )"
@@ -1006,7 +1004,7 @@ assert_eval_true "anytls TFO 默认开" 'jq -e ".inbounds[] | select(.type == \"
 assert_eval_true "socks TFO 默认开" 'jq -e ".inbounds[] | select(.type == \"socks\" and .tcp_fast_open == true)" "${CONFIG_FILE}" >/dev/null'
 assert_eval_true "WS inbound 全局带 0-RTT" 'jq -e ".inbounds[] | select(.transport.type? == \"ws\" and .transport.max_early_data == 2048 and .transport.early_data_header_name == \"Sec-WebSocket-Protocol\")" "${CONFIG_FILE}" >/dev/null'
 assert_eval_true "HY2 限速 100/300 写入" 'jq -e ".inbounds[] | select(.type == \"hysteria2\" and .up_mbps == 100 and .down_mbps == 300)" "${CONFIG_FILE}" >/dev/null'
-assert_eval_true "TUIC inbound 不携带 0-RTT 字段" 'jq -e "[.inbounds[] | select(.type == \"tuic\") | has(\"zero_rtt_handshake\")] | all(. == false)" "${CONFIG_FILE}" >/dev/null'
+assert_eval_true "TUIC inbound 开启 0-RTT" 'jq -e "[.inbounds[] | select(.type == \"tuic\") | .zero_rtt_handshake] | all(. == true)" "${CONFIG_FILE}" >/dev/null'
 assert_eval_true "socks inbound 默认 keepalive \"30s\"" 'jq -e ".inbounds[] | select(.type == \"socks\" and .tcp_keep_alive == \"30s\" and (has(\"tcp_keep_alive_interval\") | not))" "${CONFIG_FILE}" >/dev/null'
 # 服务 fixture 固定为 standalone；宿主 systemd/openrc 不影响真实 PID 存活验证。
 if ! systemd_available && ! openrc_available; then
@@ -1251,8 +1249,8 @@ assert_eval_true "latest 查询失败回退固定版本" 'out="$(cloudflared_lat
 assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
 
 # --- 2026-12-04 审计整改断言 ---
-assert_eval_true "otter 下载失败关闭（不再回退官方 latest）" 'grep -q "OTTER_ALLOW_UPSTREAM" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter 官方构建必须显式摘要" 'grep -q "OTTER_UPSTREAM_SHA256" "${ROOT_DIR}/lib/otter.sh"'
+assert_eval_true "otter 官方 fallback 依赖固定摘要" 'grep -q "otter_upstream_sha256" "${ROOT_DIR}/lib/otter.sh" && grep -q "OTTER_UPSTREAM_ARCHIVE_SHA256" "${ROOT_DIR}/metadata/upstream.env"'
+assert_eval_true "otter 官方摘要支持显式覆盖" 'grep -q "OTTER_UPSTREAM_SHA256" "${ROOT_DIR}/lib/otter.sh"'
 assert_eval_false "otter 官方分支不再依赖 SHA256SUMS" 'grep -q "SHA256SUMS" "${ROOT_DIR}/lib/otter.sh"'
 assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=yes" "${ROOT_DIR}/lib/otter.sh"'
 assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'

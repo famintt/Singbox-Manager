@@ -207,40 +207,39 @@ tcp_probeable_protocol() {
 
 # P2：当前 TCP 可探活节点数量（无节点或无 TCP 类节点时输出 0）。
 tcp_probeable_node_count() {
-  local tag protocol cnt=0
+  local tag protocol _port _argo cnt=0 inventory
   [ -f "${NODES_FILE}" ] || {
     printf '0'
     return 0
   }
-  while IFS= read -r tag; do
+  inventory="$(node_meta_bulk)" || return 1
+  while IFS=$'\t' read -r tag protocol _port _argo; do
     [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol")"
     if tcp_probeable_protocol "${protocol}"; then
       cnt=$((cnt + 1))
     fi
-  done < <(iter_node_tags)
+  done <<<"${inventory}"
   printf '%s' "${cnt}"
 }
 
 any_node_port_alive() {
-  local tag port protocol _status=1
+  local tag port protocol _argo _status=1 inventory
   local -a jobs=()
   [ -f "${NODES_FILE}" ] || return 1
+  inventory="$(node_meta_bulk)" || return 1
   if [ "${SBM_PROBE_PARALLEL:-1}" = "1" ]; then
     # A2：全节点端口并行探活，任一成功即判定存活；
     # 10 个死节点从串行 ≈20s 降到 ≈SBM_PROBE_TIMEOUT_S（默认 2s）。
     # P2：仅探 TCP 类协议，hy2/tuic 纯 UDP 节点一律跳过（TCP 探活不适用）。
-    while IFS= read -r tag; do
+    while IFS=$'\t' read -r tag protocol port _argo; do
       [ -n "${tag}" ] || continue
-      protocol="$(node_value "$tag" "protocol" 2>/dev/null || true)"
       if ! tcp_probeable_protocol "${protocol}"; then
         continue
       fi
-      port="$(node_value "$tag" "port" 2>/dev/null || true)"
       [ -n "${port}" ] || continue
       (probe_tcp_port "127.0.0.1" "${port}" "${SBM_PROBE_TIMEOUT_S:-2}" >/dev/null 2>&1) &
       jobs+=("$!")
-    done < <(iter_node_tags)
+    done <<<"${inventory}"
     if [ "${#jobs[@]}" -eq 0 ]; then
       return 1
     fi
@@ -263,18 +262,16 @@ any_node_port_alive() {
     fi
     return 1
   fi
-  while IFS= read -r tag; do
+  while IFS=$'\t' read -r tag protocol port _argo; do
     [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol" 2>/dev/null || true)"
     if ! tcp_probeable_protocol "${protocol}"; then
       continue
     fi
-    port="$(node_value "$tag" "port" 2>/dev/null || true)"
     [ -n "${port}" ] || continue
     if probe_tcp_port "127.0.0.1" "${port}" "${SBM_PROBE_TIMEOUT_S:-2}"; then
       return 0
     fi
-  done < <(iter_node_tags)
+  done <<<"${inventory}"
   return 1
 }
 
@@ -348,22 +345,19 @@ udp_port_binding_alive() {
 
 # 5.2：任意 UDP 端口是否已绑定（hy2/tuic）。全部未绑定则判定数据面假活。
 any_udp_port_bound() {
-  local tag port protocol found=0
+  local tag port protocol _argo inventory
   [ -f "${NODES_FILE}" ] || return 1
-  while IFS= read -r tag; do
+  inventory="$(node_meta_bulk)" || return 1
+  while IFS=$'\t' read -r tag protocol port _argo; do
     [ -n "${tag}" ] || continue
-    protocol="$(node_value "$tag" "protocol" 2>/dev/null || true)"
     if ! udp_probeable_protocol "${protocol}"; then
       continue
     fi
-    port="$(node_value "$tag" "port" 2>/dev/null || true)"
     [ -n "${port}" ] || continue
     if udp_port_binding_alive "${port}"; then
-      found=1
-      break
+      return 0
     fi
-  done < <(iter_node_tags)
-  [ "${found}" = 1 ] && return 0
+  done <<<"${inventory}"
   return 1
 }
 

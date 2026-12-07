@@ -52,27 +52,21 @@ start_non_systemd_singbox() {
     return 0
   fi
 
-  if ! "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
+  if ! run_bounded "${SINGBOX_BIN}" check -c "${CONFIG_FILE}" >/dev/null 2>&1; then
     print_warn "配置校验失败，已跳过 sing-box 重启。"
     return 0
   fi
 
   rotate_log_file "${LOG_DIR}/sing-box.log" || true
-  local mem_limit
-  mem_limit="$(go_mem_limit_value)"
+  local mem_limit gc_value
+  mem_limit="$(go_mem_limit_value)" || return 1
+  gc_value="$(resource_go_gc_value)" || return 1
   local env_prefix=()
   if [ -n "${mem_limit}" ]; then
     env_prefix+=(GOMEMLIMIT="${mem_limit}")
   fi
-  # P5：GOGC=off 在 standalone（无 systemd/openrc）场景同样生效
-  if go_gc_requested; then
-    env_prefix+=(GOGC="off")
-  fi
-  if [ "${#env_prefix[@]}" -gt 0 ]; then
-    nohup env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 </dev/null &
-  else
-    nohup "${SINGBOX_BIN}" run -c "${CONFIG_FILE}" >>"${LOG_DIR}/sing-box.log" 2>&1 </dev/null &
-  fi
+  env_prefix+=(GOGC="$gc_value")
+  (exec_without_manager_lock env "${env_prefix[@]}" "${SINGBOX_BIN}" run -c "${CONFIG_FILE}") >>"${LOG_DIR}/sing-box.log" 2>&1 </dev/null &
   write_pid_file "${PID_FILE}" "$!"
 }
 
@@ -103,14 +97,16 @@ ensure_log_rotation() {
   # 进程侧留下已删除但仍被占用的 inode（磁盘不释放、缓存继续膨胀）。
   # 只在 sing-box 未运行时清理，运行中的膨胀留给下次重启间隙处理。
   local cache_file cache_size
-  cache_file="${RUNTIME_DIR}/cache.db"
-  if [ -f "${cache_file}" ] && ! singbox_process_running; then
+  if singbox_process_running; then return 0; fi
+  for cache_file in "${RUNTIME_DIR}/core/cache.db" "${RUNTIME_DIR}/cache.db"; do
+  if [ -f "${cache_file}" ] && [ ! -L "${cache_file}" ]; then
     cache_size="$(wc -c <"${cache_file}" 2>/dev/null | tr -d '[:space:]')"
     if [ -n "${cache_size}" ] && [ "${cache_size}" -gt $((LOG_ROTATE_SIZE_MB * 1024 * 1024)) ]; then
       rm -f "${cache_file}"
       print_warn "cache.db 超过 ${LOG_ROTATE_SIZE_MB}MB，已清空重建。"
     fi
   fi
+  done
 }
 
 # 5.2：数据面健康判定——TCP 任一可探活即健康；全 UDP / 混合部署在进程存活前提下

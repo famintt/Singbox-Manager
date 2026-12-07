@@ -358,9 +358,10 @@ auto_add_vless_argo() {
 }
 auto_add_otter() {
   local port="$1"
-  local tag name sni quic advertise host token node_json secret_json
+  local tag name invitation_name='' sni quic quic_window advertise host token node_json secret_json
   tag="$(generate_tag "otter")"
   name="$(node_display_name "Otter")"
+  [ -z "${ENV_NAME:-}" ] || invitation_name="$name"
   sni="$(env_var "ot_sni")"
   [ -n "$sni" ] || sni="${OTTER_DEFAULT_SNI}"
   quic="$(env_var "ot_quic")"
@@ -368,6 +369,7 @@ auto_add_otter() {
   0 | off | false | no | tcp) quic=0 ;;
   *) quic=1 ;;
   esac
+  quic_window="$(otter_resolve_quic_window)" || return 1
   advertise="$(env_var "ot_advertise")"
   if [ -z "$advertise" ]; then
     host="$(manager_env_or_setting "direct_host" "")"
@@ -377,23 +379,25 @@ auto_add_otter() {
       print_err "无法确定 otter 的公网地址，请设置 server_ip 或 ot_advertise。"
       return 1
     fi
-    advertise="${host}:${port}"
+    advertise="$(wrap_host "$host"):${port}"
   fi
   token="$(otter_new_token)"
-  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" || return 1
+  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" "$invitation_name" "$quic_window" || return 1
   node_json="$(jq -n \
     --arg protocol "otter" \
     --arg name "$name" \
     --argjson port "$port" \
     --arg tls_server "$sni" \
     --arg otter_advertise "$advertise" \
+    --arg otter_quic_window "$quic_window" \
     --argjson otter_quic "$quic" '{
       protocol: $protocol,
       name: $name,
       port: $port,
       tls_server: $tls_server,
       otter_advertise: $otter_advertise,
-      otter_quic: $otter_quic
+      otter_quic: $otter_quic,
+      otter_quic_window: $otter_quic_window
     }')"
   secret_json="$(jq -n --arg password "$token" '{ password: $password }')"
   auto_save_node "$tag" "$node_json" "$secret_json"
@@ -444,17 +448,17 @@ auto_add_hy2() {
   password="${ENV_PASSWD:-$(generate_hex 8)}"
   tls_server="${ENV_HY_SNI:-${DEFAULT_TLS_SERVER}}"
   # 局部名不用 up_mbps/down_mbps，避免遮蔽同名用户环境变量导致读取为空
-  # 默认 200 Mbps（未显式设置时）；只填其一则另一个独立成单方向限速
+  # 未显式指定带宽时使用核心自适应 BBR，保留已有节点的显式带宽。
   __hy_up="$(env_var "up_mbps")"
   __hy_down="$(env_var "down_mbps")"
-  __hy_up="${__hy_up:-200}"
-  __hy_down="${__hy_down:-200}"
-  case "${__hy_up}" in
-  *[!0-9]* | "") __hy_up="200" ;;
-  esac
-  case "${__hy_down}" in
-  *[!0-9]* | "") __hy_down="200" ;;
-  esac
+  __hy_up="${__hy_up:-0}"
+  __hy_down="${__hy_down:-0}"
+  if ! [[ "$__hy_up" =~ ^[0-9]{1,9}$ && "$__hy_down" =~ ^[0-9]{1,9}$ ]]; then
+    print_err "Hysteria2 带宽必须为非负整数 Mbps。"
+    return 1
+  fi
+  __hy_up=$((10#$__hy_up))
+  __hy_down=$((10#$__hy_down))
   cert_bundle="$(auto_cert_bundle "$tag" "$tls_server")"
   cert_mode="${cert_bundle%%|*}"
   cert_file="${cert_bundle#*|}"

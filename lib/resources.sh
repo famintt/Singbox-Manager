@@ -3,7 +3,7 @@
 # memory.high is pressure information, never a hard capacity limit.
 resource_memory_snapshot() (
   local proc="${RESOURCE_PROC_ROOT:-/proc}" fs="${RESOURCE_FS_ROOT:-}" host effective pressure=0 kind=none membership=''
-  local _id controllers path line left right root mount fstype opts candidate='' best=-1 dir stop value kb found=0 unreadable=0
+  local _id controllers path line left right root selected_root='' mount fstype opts candidate='' best=-1 dir stop value kb found=0 unreadable=0
   host="$(awk '/^MemTotal:/ {print $2; exit}' "$proc/meminfo" 2>/dev/null)" || host=''
   [[ "$host" =~ ^[1-9][0-9]*$ ]] || host=131072
   effective="$host"
@@ -34,7 +34,7 @@ resource_memory_snapshot() (
           *) continue ;;
         esac
         [ -d "${fs}${mount%/}${path}" ] || { path=''; unreadable=1; }
-        if [ "${#root}" -gt "$best" ]; then candidate="${fs}${mount%/}${path}"; stop="${fs}${mount%/}"; best="${#root}"; fi
+        if [ "${#root}" -gt "$best" ]; then candidate="${fs}${mount%/}${path}"; stop="${fs}${mount%/}"; selected_root="$root"; best="${#root}"; fi
       done <"$proc/self/mountinfo"
     fi
     if [ -n "$candidate" ]; then
@@ -46,7 +46,10 @@ resource_memory_snapshot() (
           # v1 unlimited values and values above the host capacity cannot constrain it.
           kb="$(awk -v v="$value" -v h="$effective" 'BEGIN {if(v ~ /^[0-9]+$/ && v>0 && v<h*1024) printf "%.0f",int(v/1024)}')"
           [ -z "$kb" ] || effective="$kb"
-        else unreadable=1; fi
+        # The real hierarchy root does not expose a memory limit on kernels
+        # where the root memory controller is exempt. Missing limits below
+        # that root still make discovery incomplete.
+        elif [ "$dir" != "$stop" ] || [ "$selected_root" != / ]; then unreadable=1; fi
         if [ "$kind" = v2 ] && [ -r "$dir/memory.high" ]; then
           value="$(cat "$dir/memory.high" 2>/dev/null)" || value=''
           kb="$(awk -v v="$value" -v p="$pressure" 'BEGIN {if(v ~ /^[0-9]+$/ && v>0 && v<1152921504606846976 && (p==0 || v<p*1024)) printf "%.0f",int(v/1024)}')"
@@ -57,18 +60,37 @@ resource_memory_snapshot() (
         case "$dir/" in "$stop/"*) ;; *) break ;; esac
       done
     fi
-  fi
-  if [ "$found" != 1 ] || [ "$unreadable" != 0 ]; then
+  else unreadable=1; fi
+  if { [ "$found" != 1 ] && [ "$kind" != none ] && [ -z "$candidate" ]; } || [ "$unreadable" != 0 ]; then
     [ "$effective" -le 262144 ] || effective=262144
   fi
   [ "$effective" -gt 0 ] || effective=1
   printf 'host_kb=%s\neffective_kb=%s\npressure_kb=%s\nhierarchy=%s\npath=%s\n' "$host" "$effective" "$pressure" "$kind" "$membership"
-  if [ "$found" = 1 ] && [ "$unreadable" = 0 ]; then printf 'status=visible\n'
+  if [ "$unreadable" = 0 ] && { [ "$found" = 1 ] || [ "$kind" = none ] || [ -n "$candidate" ]; }; then printf 'status=visible\n'
   else printf 'status=unknown-or-partial\n'; fi
 )
 
 effective_memory_kb() {
   resource_memory_snapshot | awk -F= '$1=="effective_kb" {print $2}'
+}
+
+# A Go soft limit leaves room for the process's native allocations and the
+# other managers. GOMEMLIMIT is a soft target and alone cannot bound RSS;
+# automatic low-memory GC goals still respect an explicit go_gc=off setting.
+resource_go_gc_value() {
+  local total_kb mode
+  total_kb="$(effective_memory_kb)" || return 1
+  [[ "$total_kb" =~ ^[1-9][0-9]*$ ]] || return 1
+  mode="$(manager_env_or_setting go_gc "")"
+  if [ "$mode" = off ]; then
+    printf off
+  elif [ "$total_kb" -lt 262144 ]; then
+    printf 50
+  elif [ "$total_kb" -lt 524288 ]; then
+    printf 75
+  else
+    printf 100
+  fi
 }
 
 # Existing managers share the same host allowance; never give each a full host budget.
