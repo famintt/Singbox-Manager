@@ -9,6 +9,7 @@ bash tests/uninstall-regressions.sh
 bash tests/permissions-regressions.sh
 bash tests/otter-regressions.sh
 bash tests/otter-config-regressions.sh
+if [ "$EUID" -eq 0 ]; then bash tests/otter-retirement.sh; else printf 'SKIP otter-retirement: root required\n'; fi
 bash tests/quic-performance-regressions.sh
 bash tests/tuning-regressions.sh
 bash tests/sni-regressions.sh
@@ -25,4 +26,4 @@ bash tests/update-transactions.sh
 bash tests/delete-transactions.sh
 bash tests/subscription-regressions.sh
 bash tests/smoke.sh
-node tests/frontend-regressions.js
+node tests/frontend-regressions.cjs

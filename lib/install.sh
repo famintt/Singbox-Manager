@@ -43,7 +43,7 @@ pkg_install() {
 }
 
 required_commands() {
-  printf '%s\n' timeout stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum
+  printf '%s\n' timeout stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum readlink sleep
   if systemd_available; then
     printf '%s\n' systemctl
   elif openrc_available; then
@@ -202,7 +202,7 @@ EOF
   fi
   if [ "$failed" = 0 ]; then
     if [ -f "$txn/runtime-managed" ]; then
-      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags otter-active-tags || failed=1
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
     else
       tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
     fi
@@ -312,7 +312,7 @@ validate_project_archive() {
 validate_project_generation() {
   local root="$1" tag="$2" file version module
   [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
-  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
+  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo resources tune service sub sub-report install menu cli-add cli; do
     [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
   done
   for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do
@@ -504,9 +504,11 @@ install_cloudflared_candidate() {
   if [ "$verify_mode" = tofu ]; then
     arch="$(detect_arch)" || { rm -f "$tmpfile"; return 1; }
     if ! cloudflared_record_digest "$version" "$arch" "${digest,,}"; then
-      print_err 'Could not record TOFU observation; old binary retained.'
-      rm -f "$tmpfile"; return 1
+      rm -f "$tmpfile"
+      print_err "无法写入 cloudflared 摘要缓存；旧文件未改动。"
+      return 1
     fi
+    print_warn "已记录 cloudflared ${version}（${arch}）的 SHA256：${digest,,}"
   fi
   if ! install_atomic "$tmpfile" "$CLOUDFLARED_BIN" 0755; then rm -f "$tmpfile"; return 1; fi
   rm -f "$tmpfile"
@@ -520,7 +522,9 @@ cloudflared_resolve_target() {
   local arch="$1" asset="$2" version expected latest cached
   version="${CLOUDFLARED_VERSION:-${CLOUDFLARED_FALLBACK_VERSION:-}}"
   expected="${CLOUDFLARED_SHA256_OVERRIDE:-}"
-  [ -n "$expected" ] || expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  if [ -z "$expected" ] && declare -p CLOUDFLARED_SHA256 >/dev/null 2>&1; then
+    expected="${CLOUDFLARED_SHA256[$arch]:-}"
+  fi
   case "${CLOUDFLARED_CHANNEL:-pin}" in
     pin|latest) ;;
     *) print_err 'Invalid cloudflared channel.'; return 1 ;;
@@ -544,12 +548,12 @@ cloudflared_resolve_target() {
     printf '%s|%s|latest\n' "$latest" "$cached"
     return 0
   fi
-  if [ "${CLOUDFLARED_ALLOW_TOFU:-0}" = 1 ]; then
-    printf '%s|%s|tofu\n' "$latest" ""
-  else
-    print_warn 'No trusted latest digest; using the pinned version.'
+  if [ "${CLOUDFLARED_ALLOW_TOFU:-0}" != "1" ]; then
+    print_warn "cloudflared ${latest} 尚无可信摘要，且 CLOUDFLARED_ALLOW_TOFU 未开启，继续使用固定版本 ${version}。"
     printf '%s|%s|pin\n' "$version" "$expected"
+    return 0
   fi
+  printf '%s|%s|tofu\n' "$latest" ""
 }
 
 install_cloudflared_bin() {
@@ -770,6 +774,372 @@ uninstall_unit_drift() {
   return 0
 }
 
+# ---- legacy Otter retirement ------------------------------------------------
+# The archive lives outside BASE_DIR so uninstall preserves recovery material.
+otter_retirement_archive_dir() {
+  printf '%s' "${OTTER_RETIRE_ARCHIVE_DIR:-/var/backups/singbox-manager}/legacy-otter-v1"
+}
+
+otter_systemd_artifacts_present() {
+  local file dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
+  for file in "$dir"/otter-*.service "$dir"/otter-*.service.d "$dir"/singbox-manager-otter-*.service "$dir"/singbox-manager-otter-*.service.d; do
+    if [ -e "$file" ] || [ -L "$file" ]; then return 0; fi
+  done
+  return 1
+}
+
+otter_live_legacy_records_present() {
+  if [ -e "$BASE_DIR/otter" ] || [ -L "$BASE_DIR/otter" ]; then return 0; fi
+  if [ -f "$NODES_FILE" ] && jq -e 'any(to_entries[]?; ((if (.value | type) == "object" then (.value.protocol // "") else "" end) | tostring | ascii_downcase) == "otter")' "$NODES_FILE" >/dev/null 2>&1; then return 0; fi
+  otter_systemd_artifacts_present
+}
+
+otter_archive_manifest() {
+  local archive="$1" name
+  (cd "$archive" && {
+    sha256sum nodes.json secrets.json || exit 1
+    for name in otter.tar systemd-units.tar; do
+      if [ -e "$name" ]; then sha256sum "$name" || exit 1; fi
+    done
+  })
+}
+
+otter_retirement_archive_verify() {
+  local archive="$1" mode name actual
+  [ -d "$archive" ] && [ ! -L "$archive" ] || return 1
+  [ "$(stat -c %u "$archive" 2>/dev/null)" = "$EUID" ] || return 1
+  mode="$(stat -c %a "$archive" 2>/dev/null)" || return 1
+  [[ "$mode" =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 8#077) == 0 )) || return 1
+  for name in ready manifest.sha256 nodes.json secrets.json; do
+    [ -f "$archive/$name" ] && [ ! -L "$archive/$name" ] || return 1
+  done
+  [ "$(cat "$archive/ready" 2>/dev/null)" = legacy-otter-v1 ] || return 1
+  for name in otter.tar systemd-units.tar complete; do
+    if [ -e "$archive/$name" ] || [ -L "$archive/$name" ]; then
+      [ -f "$archive/$name" ] && [ ! -L "$archive/$name" ] || return 1
+    fi
+  done
+  actual="$(otter_archive_manifest "$archive")" || return 1
+  [ "$actual" = "$(cat "$archive/manifest.sha256" 2>/dev/null)" ] || return 1
+  if [ -f "$archive/complete" ]; then [ "$(cat "$archive/complete")" = legacy-otter-v1 ] || return 1; fi
+  return 0
+}
+
+otter_retirement_archive_create() {
+  local archive="$1" parent staging entry systemd_dir
+  local -a names=()
+  parent="${archive%/*}"
+  if [ -e "$archive" ] || [ -L "$archive" ]; then otter_retirement_archive_verify "$archive"; return $?; fi
+  [ -f "$NODES_FILE" ] && [ ! -L "$NODES_FILE" ] && [ -f "$SECRETS_FILE" ] && [ ! -L "$SECRETS_FILE" ] || return 1
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$NODES_FILE" >/dev/null 2>&1 || return 1
+  jq -e -s 'length == 1 and (.[0] | type == "object")' "$SECRETS_FILE" >/dev/null 2>&1 || return 1
+  uninstall_path_guard "$parent" "$parent" current || return 1
+  mkdir -p -- "$parent" && chmod 700 "$parent" || return 1
+  [ "$(stat -c %u "$parent" 2>/dev/null)" = "$EUID" ] || return 1
+  staging="$(mktemp -d "$parent/.legacy-otter-v1.XXXXXX")" || return 1
+  if ! cp -- "$NODES_FILE" "$staging/nodes.json" || ! cp -- "$SECRETS_FILE" "$staging/secrets.json"; then rm -rf -- "$staging"; return 1; fi
+  if [ -e "$BASE_DIR/otter" ] || [ -L "$BASE_DIR/otter" ]; then
+    if [ ! -d "$BASE_DIR/otter" ] || [ -L "$BASE_DIR/otter" ] || ! uninstall_no_mounts "$BASE_DIR/otter" || ! tar -cf "$staging/otter.tar" -C "$BASE_DIR" otter; then
+      rm -rf -- "$staging"; return 1
+    fi
+  fi
+  if otter_systemd_artifacts_present; then
+    systemd_dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}"
+    if [ ! -d "$systemd_dir" ] || [ -L "$systemd_dir" ]; then rm -rf -- "$staging"; return 1; fi
+    for entry in "$systemd_dir"/otter-*.service "$systemd_dir"/otter-*.service.d "$systemd_dir"/singbox-manager-otter-*.service "$systemd_dir"/singbox-manager-otter-*.service.d; do
+      if [ -e "$entry" ] || [ -L "$entry" ]; then names+=("${entry##*/}"); fi
+    done
+    if ! tar -cf "$staging/systemd-units.tar" -C "$systemd_dir" -- "${names[@]}"; then rm -rf -- "$staging"; return 1; fi
+  fi
+  otter_archive_manifest "$staging" >"$staging/manifest.sha256" || { rm -rf -- "$staging"; return 1; }
+  printf '%s\n' legacy-otter-v1 >"$staging/ready" || { rm -rf -- "$staging"; return 1; }
+  chmod 600 "$staging"/* || { rm -rf -- "$staging"; return 1; }
+  otter_retirement_archive_verify "$staging" || { rm -rf -- "$staging"; return 1; }
+  mv -- "$staging" "$archive" || { rm -rf -- "$staging"; return 1; }
+}
+
+otter_legacy_unit_template() {
+  local tag="$1"
+  cat <<SBM_LEGACY_OTTER_UNIT
+[Unit]
+Description=Otter Proxy Server ($tag)
+After=network-online.target
+Wants=network-online.target
+[Service]
+Type=simple
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=$BASE_DIR/otter/$tag
+WorkingDirectory=$BASE_DIR/otter/$tag
+ExecStart=$BASE_DIR/otter/bin/otter-server run --config $BASE_DIR/otter/$tag/server.toml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+[Install]
+WantedBy=multi-user.target
+SBM_LEGACY_OTTER_UNIT
+}
+
+otter_unit_template_matches() {
+  local file="$1" tag="$2" line content="" env_count=0
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  uninstall_path_guard "$file" "$file" current || return 1
+  [ "$(stat -c %u "$file" 2>/dev/null)" = "$EUID" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    [[ "$line" == \#* ]] && continue
+    case "$line" in
+      Environment=LD_PRELOAD=/lib/libgcompat.so.0|Environment=LD_PRELOAD=/usr/lib/libgcompat.so.0|"Environment=LD_PRELOAD=$BASE_DIR/otter/compat/"*)
+        env_count=$((env_count + 1))
+        [ "$env_count" -le 1 ] && [[ "$line" != *../* && "$line" != *' '* && "$line" != *$'\t'* ]] || return 1
+        continue ;;
+    esac
+    content+="$line"$'\n'
+  done <"$file"
+  [ "${content%$'\n'}" = "$(otter_legacy_unit_template "$tag")" ]
+}
+
+otter_systemd_unit_preflight() {
+  local file="$1" name tag state frag drops
+  name="${file##*/}"
+  [[ "$name" =~ ^(singbox-manager-)?otter-([A-Za-z0-9][A-Za-z0-9._-]*)\.service$ ]] || return 1
+  tag="${BASH_REMATCH[2]}"
+  [ ! -e "$file.d" ] && [ ! -L "$file.d" ] || return 1
+  otter_unit_template_matches "$file" "$tag" || return 1
+  state="$(systemctl show -p LoadState --value "$name" 2>/dev/null)" || return 1
+  [ "$state" = loaded ] || return 1
+  frag="$(systemctl show -p FragmentPath --value "$name" 2>/dev/null)" || return 1
+  [ "$frag" = "$file" ] || return 1
+  drops="$(systemctl show -p DropInPaths --value "$name" 2>/dev/null)" || return 1
+  [ -z "$drops" ]
+}
+
+otter_retire_systemd_units() {
+  local archive="$1" dir="${OTTER_SYSTEMD_DIR:-/etc/systemd/system}" file name state
+  local -a units=()
+  local -A hashes=()
+  for file in "$dir"/otter-*.service.d "$dir"/singbox-manager-otter-*.service.d; do
+    if [ -e "$file" ] || [ -L "$file" ]; then print_err "Otter drop-in 来源不明，已保留服务和数据。"; return 1; fi
+  done
+  for file in "$dir"/otter-*.service "$dir"/singbox-manager-otter-*.service; do
+    if [ -e "$file" ] || [ -L "$file" ]; then units+=("$file"); fi
+  done
+  if [ "${#units[@]}" -eq 0 ]; then
+    if systemd_available && [ -f "$archive/systemd-units.tar" ]; then systemctl daemon-reload || return 1; fi
+    return 0
+  fi
+  systemd_available || { print_err "旧 Otter systemd 单元仍在，但 systemd 不可用，已保留数据。"; return 1; }
+  for file in "${units[@]}"; do
+    otter_systemd_unit_preflight "$file" || { print_err "Otter 单元 $file 与旧模板不符或来源不明，已保留。"; return 1; }
+    hashes["$file"]="$(sha256sum "$file")" || return 1
+  done
+  for file in "${units[@]}"; do
+    name="${file##*/}"
+    [ "$(sha256sum "$file" 2>/dev/null)" = "${hashes[$file]}" ] && otter_systemd_unit_preflight "$file" || return 1
+    systemctl disable --now "$name" || return 1
+    state="$(systemctl show -p ActiveState --value "$name" 2>/dev/null)" || return 1
+    [ "$state" = inactive ] || { print_err "Otter 单元 $name 未确认停止，已保留数据。"; return 1; }
+  done
+  for file in "${units[@]}"; do
+    [ "$(sha256sum "$file" 2>/dev/null)" = "${hashes[$file]}" ] && otter_systemd_unit_preflight "$file" || return 1
+    rm -f -- "$file" || return 1
+  done
+  systemctl daemon-reload
+}
+
+otter_pid_is_running() {
+  local pid="$1" state
+  kill -0 "$pid" 2>/dev/null || return 1
+  [ -r "/proc/$pid/stat" ] || return 0
+  state="$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" || return 0
+  [ "$state" != Z ]
+}
+
+otter_pid_process_argv() {
+  local pid="$1" argv
+  argv="$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/cmdline" && printf '.')" || return 1
+  argv="${argv%.}"
+  argv="${argv%$'\n'}"
+  printf '%s.' "$argv"
+}
+
+otter_pid_process_start_time() {
+  local pid="$1" stat_line stat_fields
+  local -a stat_values=()
+  stat_line="$(cat "/proc/$pid/stat" 2>/dev/null)" || return 1
+  stat_fields="${stat_line##*) }"
+  [ "$stat_fields" != "$stat_line" ] || return 1
+  read -r -a stat_values <<<"$stat_fields"
+  [[ "${stat_values[19]:-}" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "${stat_values[19]}"
+}
+
+otter_pid_process_matches() {
+  local pid="$1" tag="$2" binary="$BASE_DIR/otter/bin/otter-server" root expected_bin proc_exe proc_args
+  [ -x "$binary" ] && [ ! -L "$binary" ] && [ -f "$BASE_DIR/otter/$tag/server.toml" ] &&
+    [ ! -L "$BASE_DIR/otter/$tag/server.toml" ] || return 1
+  root="$(readlink -f "$BASE_DIR/otter" 2>/dev/null)" || return 1
+  expected_bin="$root/bin/otter-server"
+  proc_exe="$(readlink "/proc/$pid/exe" 2>/dev/null)" || return 1
+  [ "$proc_exe" = "$expected_bin" ] || [ "$proc_exe" = "$expected_bin (deleted)" ] || return 1
+  proc_args="$(otter_pid_process_argv "$pid")" || return 1
+  proc_args="${proc_args%.}"
+  [ "$proc_args" = "$expected_bin"$'\nrun\n--config\n'"$BASE_DIR/otter/$tag/server.toml" ]
+}
+
+otter_pid_identity_matches() {
+  local pid="$1" tag="$2" expected_start="$3" before after
+  before="$(otter_pid_process_start_time "$pid")" || return 1
+  [ "$before" = "$expected_start" ] || return 1
+  otter_pid_process_matches "$pid" "$tag" || return 1
+  after="$(otter_pid_process_start_time "$pid")" || return 1
+  [ "$after" = "$expected_start" ] || return 1
+  otter_pid_process_matches "$pid" "$tag"
+}
+
+otter_retire_pid_files() {
+  local root="$BASE_DIR/otter" file dir tag pid attempt proc proc_exe proc_args expected_bin expected_args matched start rc index other found
+  local -a pid_files=() file_pids=() file_tags=() pids=() tags=() starts=()
+  [ -e "$root" ] || [ -L "$root" ] || return 0
+  [ -d "$root" ] && [ ! -L "$root" ] && [ -d /proc ] || return 1
+  expected_bin="$(readlink -f "$root" 2>/dev/null)" || return 1
+  expected_bin="$expected_bin/bin/otter-server"
+  for file in "$root"/*/pid; do
+    [ -e "$file" ] || [ -L "$file" ] || continue
+    dir="${file%/pid}"; tag="${dir##*/}"
+    [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ ! -L "$dir" ] &&
+      [ -f "$file" ] && [ ! -L "$file" ] || return 1
+    pid="$(cat "$file" 2>/dev/null)" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    pid_files+=("$file"); file_pids+=("$pid"); file_tags+=("$tag")
+  done
+  for proc in /proc/[0-9]*; do
+    [ -d "$proc" ] || continue
+    pid="${proc##*/}"; matched=false
+    if proc_exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null)"; then
+      :
+    else
+      proc_exe=''
+    fi
+    if ! proc_args="$(otter_pid_process_argv "$pid")"; then
+      if [ "$proc_exe" = "$expected_bin" ]; then
+        kill -0 "$pid" 2>/dev/null && { print_err "Otter PID $pid 参数不可读，已保留数据。"; return 1; }
+      elif [ -z "$proc_exe" ] && kill -0 "$pid" 2>/dev/null; then
+        print_err "进程 $pid 的身份不可读，无法排除 Otter，已保留数据。"; return 1
+      fi
+      continue
+    fi
+    proc_args="${proc_args%.}"
+    for dir in "$root"/*; do
+      [ -d "$dir" ] && [ ! -L "$dir" ] || continue
+      tag="${dir##*/}"
+      [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || continue
+      [ -f "$dir/server.toml" ] && [ ! -L "$dir/server.toml" ] || continue
+      expected_args="$expected_bin"$'\nrun\n--config\n'"$dir/server.toml"
+      if [ "$proc_args" = "$expected_args" ]; then
+        [ "$proc_exe" = "$expected_bin" ] || [ "$proc_exe" = "$expected_bin (deleted)" ] || {
+          print_err "Otter PID $pid 的参数指向旧配置但可执行文件身份不符，已保留数据。"; return 1;
+        }
+        start="$(otter_pid_process_start_time "$pid")" || { print_err "Otter PID $pid 启动时间不可读，已保留数据。"; return 1; }
+        otter_pid_identity_matches "$pid" "$tag" "$start" || { print_err "Otter PID $pid 身份或启动时间不稳定，已保留数据。"; return 1; }
+        index=-1
+        for ((other = 0; other < ${#pids[@]}; other++)); do
+          if [ "${pids[$other]}" = "$pid" ]; then index="$other"; break; fi
+        done
+        if [ "$index" -ge 0 ]; then
+          [ "${tags[$index]}" = "$tag" ] && [ "${starts[$index]}" = "$start" ] || return 1
+        else
+          pids+=("$pid"); tags+=("$tag"); starts+=("$start")
+        fi
+        matched=true
+        break
+      fi
+    done
+    if [ "$matched" != true ]; then
+      case "$proc_args" in
+      "$expected_bin"$'\nrun\n--config\n'"$root"/*)
+        print_err "Otter PID $pid 参数包含旧数据路径但无法精确匹配，已保留数据。"; return 1 ;;
+      esac
+    fi
+  done
+  for ((index = 0; index < ${#file_pids[@]}; index++)); do
+    pid="${file_pids[$index]}"
+    if otter_pid_is_running "$pid"; then
+      found=false
+      for ((other = 0; other < ${#pids[@]}; other++)); do
+        if [ "${pids[$other]}" = "$pid" ] && [ "${tags[$other]}" = "${file_tags[$index]}" ]; then found=true; break; fi
+      done
+      [ "$found" = true ] || { print_err "Otter PID $pid 身份不符，拒绝发送信号并保留数据。"; return 1; }
+    fi
+  done
+  for ((index = 0; index < ${#pids[@]}; index++)); do
+    pid="${pids[$index]}"; tag="${tags[$index]}"
+    if ! otter_pid_is_running "$pid"; then continue; fi
+    if ! otter_pid_identity_matches "$pid" "$tag" "${starts[$index]}"; then
+      otter_pid_is_running "$pid" || continue
+      print_err "Otter PID $pid 身份或启动时间已改变，拒绝发送信号并保留数据。"; return 1
+    fi
+    if ! kill -TERM "$pid" 2>/dev/null; then otter_pid_is_running "$pid" && return 1; fi
+    for ((attempt = 0; attempt < 50; attempt++)); do otter_pid_is_running "$pid" || break; sleep 0.1; done
+    if otter_pid_is_running "$pid"; then
+      otter_pid_identity_matches "$pid" "$tag" "${starts[$index]}" || return 1
+      if ! kill -KILL "$pid" 2>/dev/null; then otter_pid_is_running "$pid" && return 1; fi
+      for ((attempt = 0; attempt < 20; attempt++)); do otter_pid_is_running "$pid" || break; sleep 0.1; done
+      otter_pid_is_running "$pid" && return 1
+    fi
+  done
+  for ((index = 0; index < ${#pid_files[@]}; index++)); do
+    [ "$(cat "${pid_files[$index]}" 2>/dev/null)" = "${file_pids[$index]}" ] || return 1
+    rm -f -- "${pid_files[$index]}" || return 1
+  done
+  return 0
+}
+
+otter_retire_records() {
+  local archive="$1"
+  json_update "$NODES_FILE" 'def is_otter: ((if type == "object" then (.protocol // "") else "" end) | tostring | ascii_downcase) == "otter"; with_entries(select(.value | is_otter | not))' || return 1
+  # The jq filter is intentionally a single-quoted literal.
+  # shellcheck disable=SC2016
+  json_update "$SECRETS_FILE" --slurpfile retired "$archive/nodes.json" 'def is_otter: ((if type == "object" then (.protocol // "") else "" end) | tostring | ascii_downcase) == "otter"; reduce ($retired[0] | to_entries[] | select(.value | is_otter) | .key) as $tag (. ; del(.[$tag])) | with_entries(select(.value | is_otter | not))' || return 1
+  if declare -F invalidate_port_caches_if_defined >/dev/null; then invalidate_port_caches_if_defined || return 1; fi
+}
+
+otter_retirement_apply() {
+  local archive="$1" tmp
+  otter_retirement_archive_create "$archive" || { print_err "Otter 退役归档失败或校验不通过，旧数据已保留。"; return 1; }
+  if [ -f "$archive/complete" ]; then
+    if otter_live_legacy_records_present; then print_err "Otter 退役完成后又出现旧记录或服务，已保留，归档未覆盖。"; return 1; fi
+    return 0
+  fi
+  otter_retire_systemd_units "$archive" && otter_retire_pid_files && otter_retire_records "$archive" || return 1
+  if [ -e "$BASE_DIR/otter" ] || [ -L "$BASE_DIR/otter" ]; then
+    [ -d "$BASE_DIR/otter" ] && [ ! -L "$BASE_DIR/otter" ] && uninstall_no_mounts "$BASE_DIR/otter" || return 1
+    rm -rf -- "$BASE_DIR/otter" || return 1
+  fi
+  tmp="$(mktemp "$archive/.complete.XXXXXX")" || return 1
+  printf '%s\n' legacy-otter-v1 >"$tmp" && chmod 600 "$tmp" && mv -- "$tmp" "$archive/complete" || return 1
+  print_info "旧 Otter 服务已退役；可恢复归档位于 $archive。"
+}
+
+retire_legacy_otter() {
+  local archive took_lock=false rc=0
+  archive="$(otter_retirement_archive_dir)"
+  if [ ! -e "$archive" ] && [ ! -L "$archive" ] && ! otter_live_legacy_records_present; then return 0; fi
+  if ! lock_owned_by_self; then acquire_lock || return 1; took_lock=true; fi
+  otter_retirement_apply "$archive" || rc=1
+  if [ "$took_lock" = true ]; then release_lock || rc=1; fi
+  return "$rc"
+}
+
 uninstall_preflight() {
   local entry name expected owner
   [ "$(id -u 2>/dev/null)" = 0 ] || return 1
@@ -806,7 +1176,7 @@ SBM_UNINSTALL_TABLE
 }
 
 uninstall_snapshot() {
-  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path tag tags
+  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path
   local -a paths=()
   [ ! -e "$txn" ] || { print_err "已有卸载恢复包，请先检查 $txn 后重试。"; return 1; }
   install -d -m 0700 "$txn" || return 1
@@ -814,20 +1184,6 @@ uninstall_snapshot() {
     [ ! -e "$path" ] || paths+=("${path#/}")
   done
   [ ! -e "$SINGBOX_BIN" ] || paths+=("${SINGBOX_BIN#/}")
-  if declare -F otter_service_unit >/dev/null; then
-    tags="$(iter_node_tags)" || { rm -rf -- "$txn"; return 1; }
-    while IFS= read -r tag; do
-      [ -n "$tag" ] || continue
-      [ "$(node_value "$tag" protocol)" = otter ] || continue
-      path="$(otter_service_unit "$tag")"
-      if [ -e "$path" ]; then
-        otter_unit_owned "$path" "$tag" || { rm -rf -- "$txn"; return 1; }
-        paths+=("${path#/}")
-      fi
-      path="$(otter_legacy_service_unit "$tag" 2>/dev/null || true)"
-      [ -z "$path" ] || paths+=("${path#/}")
-    done <<<"$tags"
-  fi
   if ! tar -cpf "$txn/files.tar" -C / -- "${paths[@]}" ||
      ! sha256_file "$txn/files.tar" >"$txn/files.sha256" ||
      ! capture_service_runtime_state "$txn"; then
@@ -916,6 +1272,8 @@ uninstall_project() {
   dependency_summary || true
 
   acquire_lock || return 1
+  # Archive and retire legacy sidecars before the uninstall snapshot is created.
+  retire_legacy_otter || { release_lock; return 1; }
   # Enumeration errors are not an empty installation. Capture before stopping anything.
   tags="$(iter_node_tags)" || { release_lock; return 1; }
   uninstall_snapshot || { release_lock; return 1; }
@@ -935,9 +1293,6 @@ uninstall_project() {
     print_err "停止订阅/服务失败，已保留安装文件与配置，未执行删除。请先手工确认进程状态后重试。"
     release_lock
     return 1
-  fi
-  if declare -F otter_remove_all >/dev/null && ! otter_remove_all; then
-    print_err "Otter 清理失败，已保留恢复包：$txn"; release_lock; return 1
   fi
   printf 'stopped\n' >"$txn/stage" || { release_lock; return 1; }
 

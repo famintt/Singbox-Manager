@@ -224,10 +224,6 @@ EOF
     printf 'hysteria2://%s@%s:%s?sni=%s%s#%s' \
       "$(url_encode "$password")" "$host" "$port" "$tls_server" "${insecure_flag}" "$(url_encode "$name")"
     ;;
-  otter)
-    # otter 只能由 otter-client 导入，链接由节点目录里的邀请信息生成。
-    otter_node_link "$tag" || return 1
-    ;;
   socks5)
     printf 'socks5://%s:%s@%s:%s#%s' \
       "$(url_encode "$username")" "$(url_encode "$password")" "$host" "$port" "$(url_encode "$name")"

@@ -356,53 +356,7 @@ auto_add_vless_argo() {
   auto_save_node "$tag" "$node_json" "$secret_json"
   print_ok "已写入节点：${name} | 本地端口: ${port} | 模式: ${argo_mode}"
 }
-auto_add_otter() {
-  local port="$1"
-  local tag name invitation_name='' sni quic quic_window advertise host token node_json secret_json
-  tag="$(generate_tag "otter")"
-  name="$(node_display_name "Otter")"
-  [ -z "${ENV_NAME:-}" ] || invitation_name="$name"
-  sni="$(env_var "ot_sni")"
-  [ -n "$sni" ] || sni="${OTTER_DEFAULT_SNI}"
-  quic="$(env_var "ot_quic")"
-  case "${quic,,}" in
-  0 | off | false | no | tcp) quic=0 ;;
-  *) quic=1 ;;
-  esac
-  quic_window="$(otter_resolve_quic_window)" || return 1
-  advertise="$(env_var "ot_advertise")"
-  if [ -z "$advertise" ]; then
-    host="$(manager_env_or_setting "direct_host" "")"
-    [ -n "$host" ] || host="$(manager_env_or_setting "server_ip" "")"
-    [ -n "$host" ] || host="$(get_public_ip 2>/dev/null)"
-    if [ -z "$host" ]; then
-      print_err "无法确定 otter 的公网地址，请设置 server_ip 或 ot_advertise。"
-      return 1
-    fi
-    advertise="$(wrap_host "$host"):${port}"
-  fi
-  token="$(otter_new_token)"
-  otter_prepare_node "$tag" "$port" "$sni" "$advertise" "$quic" "$token" "$invitation_name" "$quic_window" || return 1
-  node_json="$(jq -n \
-    --arg protocol "otter" \
-    --arg name "$name" \
-    --argjson port "$port" \
-    --arg tls_server "$sni" \
-    --arg otter_advertise "$advertise" \
-    --arg otter_quic_window "$quic_window" \
-    --argjson otter_quic "$quic" '{
-      protocol: $protocol,
-      name: $name,
-      port: $port,
-      tls_server: $tls_server,
-      otter_advertise: $otter_advertise,
-      otter_quic: $otter_quic,
-      otter_quic_window: $otter_quic_window
-    }')"
-  secret_json="$(jq -n --arg password "$token" '{ password: $password }')"
-  auto_save_node "$tag" "$node_json" "$secret_json"
-  print_ok "已写入节点：${name} | 端口: ${port} | UDP(QUIC): ${quic}"
-}
+
 auto_add_tuic_v5() {
   local port="$1"
   local tag name uuid password tls_server cert_bundle cert_mode cert_file key_file node_json secret_json
@@ -730,13 +684,6 @@ auto_install() {
     hy2)
       if auto_try_port "$port" "Hysteria2"; then
         auto_add_hy2 "$port" && added=$((added + 1)) && added_specs+=("$line") || failed=$((failed + 1))
-      else
-        failed=$((failed + 1))
-      fi
-      ;;
-    otter)
-      if auto_try_port "$port" "Otter"; then
-        auto_add_otter "$port" && added=$((added + 1)) && added_specs+=("$line") || failed=$((failed + 1))
       else
         failed=$((failed + 1))
       fi

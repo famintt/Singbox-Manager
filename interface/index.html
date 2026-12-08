@@ -242,19 +242,8 @@
           <div class="pitem"><label>AnyTLS <span class="pill">anypt</span></label><input type="text" class="port-input" id="anypt" placeholder="如 5443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>TUIC v5 <span class="pill">tupt</span></label><input type="text" class="port-input" id="tupt" placeholder="如 10443，或点 🎲 随机" inputmode="numeric"></div>
           <div class="pitem"><label>Hysteria2 <span class="pill">hypt</span></label><input type="text" class="port-input" id="hypt" placeholder="如 11443，或点 🎲 随机" inputmode="numeric"></div>
-          <div class="pitem"><label>Otter <span class="pill">otpt</span></label><input type="text" class="port-input" id="otpt" placeholder="如 24444（侧车进程，需 otter-client 导入）" inputmode="numeric"></div>
         </div>
-        <div id="otter-extra" style="display:none">
-          <div class="row">
-            <label>Otter QUIC 窗口 <span class="pill">ot_quic_window</span></label>
-            <select id="ot_quic_window" aria-describedby="otter-window-note">
-              <option value="auto" selected>自动（按服务器内存选择）</option>
-              <option value="default">default · 标准窗口</option>
-              <option value="high">high · 大窗口</option>
-            </select>
-          </div>
-          <p class="note" id="otter-window-note">自动模式：服务器内存 ≥ 512 MiB 时使用 high，否则使用 default。大窗口适合高带宽、高延迟连接，会增加内存占用。Otter 邀请链接使用下方「节点名称前缀」生成的节点名称。</p>
-        </div>
+
         <p class="note" id="snell-client-note"><strong>Snell 客户端提醒：</strong>v2rayN 暂不支持将 Snell 订阅导入为独立节点；使用 Clash/Mihomo 客户端订阅 Snell v6 时，必须使用 Mihomo 1.19.34 或以上内核（仅更新客户端界面不够）。</p>
         <p class="val-msg err" id="port-validation" style="display:none" role="alert"></p>
       </section>
@@ -915,10 +904,7 @@
       numEnv('mtpt', 'mtpt', envs);
     }
     // 直连协议端口
-    ['vlrt', 'snpt', 'tupt', 'anypt', 'hypt', 'otpt'].forEach(function (k) { numEnv(k, k, envs); });
-    if (val('otpt') && ['auto', 'default', 'high'].indexOf(val('ot_quic_window')) !== -1) {
-      strEnv('ot_quic_window', 'ot_quic_window', envs);
-    }
+    ['vlrt', 'snpt', 'tupt', 'anypt', 'hypt'].forEach(function (k) { numEnv(k, k, envs); });
     var wsOn = val('ws-mode') === 'cdn' && !!val('wspt');
     if (wsOn) numEnv('wspt', 'wspt', envs);
     if (val('socks5-mode') === 'on') {
@@ -1024,7 +1010,7 @@
   function validateForm() {
     var seen = {};
     var errs = [];
-    var portIds = ['vlrt', 'snpt', 'anypt', 'tupt', 'hypt', 'otpt', 'wspt', 'argo_pt', 'socks5pt', 'mtpt'];
+    var portIds = ['vlrt', 'snpt', 'anypt', 'tupt', 'hypt', 'wspt', 'argo_pt', 'socks5pt', 'mtpt'];
     portIds.forEach(function (id) {
       var el = $id(id);
       if (!el) return;
@@ -1106,7 +1092,7 @@
     }
     syncAll();
     var map = {
-      vlrt: 'vlrt', snpt: 'snpt', sn_version: 'sn_version', anypt: 'anypt', tupt: 'tupt', hypt: 'hypt', otpt: 'otpt', ot_quic_window: 'ot_quic_window',
+      vlrt: 'vlrt', snpt: 'snpt', sn_version: 'sn_version', anypt: 'anypt', tupt: 'tupt', hypt: 'hypt',
       wspt: 'wspt', cdn_host: 'cdn_host', cdn_port: 'cdn_port', ws_cdn_sni: 'ws_cdn_sni', cert: 'ws_cert_mode',
       argo_pt: 'argo_pt', argo_cdn_host: 'argo_cdn_host', argo_cdn_port: 'argo_cdn_port', agn: 'agn', agk: 'agk',
       mtpt: 'mtpt', socks5pt: 'socks5pt', socks5_username: 'socks5-username', socks5_password: 'socks5-password', socks5_ips: 'socks5-ips',
@@ -1135,7 +1121,7 @@
   }
 
   function syncAll() {
-    syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncOtter(); syncAdvanced(); syncSub(); syncAction(); syncForm();
+    syncArgo(); syncCert(); syncWs(); syncMtp(); syncSocks(); syncSocksWl(); syncReality(); syncAdvanced(); syncSub(); syncAction(); syncForm();
   }
 
   var revealSecrets = false;
@@ -1214,11 +1200,6 @@
     });
     var box = $id('advanced-net-extra'); if (box) box.style.display = on ? '' : 'none';
   }
-  function syncOtter() {
-    var on = !!val('otpt');
-    var profile = $id('ot_quic_window'); if (profile) profile.disabled = !on;
-    var box = $id('otter-extra'); if (box) box.style.display = on ? '' : 'none';
-  }
   function syncSub() {
     var mode = val('sub-mode') || '';
     var on = mode !== '';
@@ -1263,7 +1244,7 @@
   }
 
   /* ---------------- 事件绑定 ---------------- */
-  document.addEventListener('input', function () { syncReality(); syncOtter(); regen(); });
+  document.addEventListener('input', function () { syncReality(); regen(); });
   document.addEventListener('change', function () { syncAll(); regen(); });
   document.addEventListener('keydown', function (e) {
     if (e && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Temporary paths, service/lock boundaries mocked, actual archive and deletion helpers.
+# Globals are consumed by sourced lifecycle functions.
+# shellcheck disable=SC2034
 set -eEuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TEMP="$(mktemp -d)"
@@ -17,6 +19,11 @@ dependency_baseline_file() { printf '%s/baseline' "$BASE_DIR"; }
 dependency_remove_binary() { rm -f -- "$2"; }
 acquire_lock() { [ "$MODE" != lock ] || return 1; touch "$TEMP/locked"; }
 release_lock() { rm -f "$TEMP/locked"; }
+retire_legacy_otter() {
+  [ -f "$TEMP/locked" ] || fail retirement_without_lock
+  [ ! -e "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current" ] || fail retirement_after_snapshot
+  [ "$MODE" != retirement ]
+}
 iter_node_tags() { [ "$MODE" != inventory ] || return 1; printf 'tunnel\n'; }
 stop_argo_node() { [ "$MODE" != tunnel ]; }
 sub_stop() { [ "$MODE" != sub ]; }
@@ -40,7 +47,7 @@ cp() { [ "$MODE" != receipt ] || return 1; command cp "$@"; }
 PROJECT_NAME=fixture
 SERVICE_NAME=singbox-manager
 WATCHDOG_TIMER_NAME=singbox-manager-watchdog.timer
-for MODE in lock inventory tunnel sub service firewall disable-main disable-timer daemon-reload receipt delete success; do
+for MODE in lock retirement inventory tunnel sub service firewall disable-main disable-timer daemon-reload receipt delete success; do
   CASE="$TEMP/$MODE"; mkdir -p "$CASE/base" "$CASE/lib" "$CASE/bin" "$CASE/units"
   BASE_DIR="$CASE/base"; LIB_DIR="$CASE/lib"; INSTALL_BIN="$CASE/bin/sbm"
   SINGBOX_BIN="$CASE/bin/sing-box"; MTP_BIN_PATH="$CASE/bin/mtp"
@@ -62,13 +69,13 @@ for MODE in lock inventory tunnel sub service firewall disable-main disable-time
     [ ! -e "$BASE_DIR" ] && [ ! -e "$LIB_DIR" ] || fail 'uninstall retained project'
     [ "$(cat "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current/stage")" = completed ] || fail receipt
   fi
-  if [ "$MODE" != lock ] && [ "$MODE" != inventory ]; then
+  if [ "$MODE" != lock ] && [ "$MODE" != retirement ] && [ "$MODE" != inventory ]; then
     txn="$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current"
     sha256_matches "$txn/files.tar" "$(cat "$txn/files.sha256")" || fail 'recovery archive invalid'
     bash -n "$txn/recover.sh" || fail 'recovery script invalid'
   fi
 done
-printf 'uninstall-regressions: 12 lock/inventory/stop/systemd-disable/daemon-reload/receipt-copy/delete/success cases passed\n'
+printf 'uninstall-regressions: 13 lock/retirement/inventory/stop/systemd-disable/daemon-reload/receipt-copy/delete/success cases passed\n'
 # Run the generated recovery entry against an actually held local flock.
 # Only privileged identity/path boundaries are replaced; no archive operation may run.
 mkdir -p "$TEMP/recovery-bin" "$TEMP/recovery-locks"
@@ -99,7 +106,8 @@ printf 'uninstall-regressions: generated recovery blocks before archive inspecti
 
 # Execute generated recovery through real checksum, awk and tar operations.
 # Root identity, absolute extraction/source paths, and host service commands are the only boundaries redirected.
-export RECOVERY_REAL_TAR="$(command -v tar)" RECOVERY_SOURCE_ROOT="$ROOT"
+RECOVERY_REAL_TAR="$(command -v tar)"
+export RECOVERY_REAL_TAR RECOVERY_SOURCE_ROOT="$ROOT"
 cat >"$TEMP/recovery-bin/tar" <<'STUB'
 #!/bin/sh
 if [ "$1" = -xpf ]; then

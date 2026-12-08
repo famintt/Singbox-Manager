@@ -59,7 +59,7 @@ _NET_TUNE_APPLIED=""
 
 # 模块统一加载：source 顺序即依赖顺序，sb.sh / watchdog.sh / 安装校验共用。
 # 开发态优先读 SOURCE_ROOT（源码目录），否则读安装态 LIB_DIR。
-SBM_MODULES=(env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli)
+SBM_MODULES=(env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo resources tune service sub sub-report install menu cli-add cli)
 
 # Child services must not retain the manager's advisory lock after the command exits.
 exec_without_manager_lock() {
@@ -207,14 +207,19 @@ handle_common_error() {
 }
 
 recover_pending_transactions() {
-  local took_lock=false rc=0
-  if [ ! -f "${BASE_DIR}/.script-update/ready" ] && [ ! -f "${BASE_DIR}/.auto-transaction/ready" ]; then return 0; fi
-  if ! lock_owned_by_self; then acquire_lock || return 1; took_lock=true; fi
-  if [ -f "${BASE_DIR}/.script-update/ready" ]; then
-    if declare -F recover_script_update_transaction >/dev/null; then recover_script_update_transaction || rc=1; else rc=1; fi
+  local took_lock=false rc=0 has_pending=false
+  if [ -f "${BASE_DIR}/.script-update/ready" ] || [ -f "${BASE_DIR}/.auto-transaction/ready" ]; then has_pending=true; fi
+  if [ "$has_pending" = true ]; then
+    if ! lock_owned_by_self; then acquire_lock || return 1; took_lock=true; fi
+    if [ -f "${BASE_DIR}/.script-update/ready" ]; then
+      if declare -F recover_script_update_transaction >/dev/null; then recover_script_update_transaction || rc=1; else rc=1; fi
+    fi
+    if [ "$rc" -eq 0 ] && [ -f "${BASE_DIR}/.auto-transaction/ready" ]; then
+      recover_auto_install_transaction || rc=1
+    fi
   fi
-  if [ "$rc" -eq 0 ] && [ -f "${BASE_DIR}/.auto-transaction/ready" ]; then
-    recover_auto_install_transaction || rc=1
+  if [ "$rc" -eq 0 ] && declare -F retire_legacy_otter >/dev/null; then
+    retire_legacy_otter || rc=1
   fi
   if [ "$took_lock" = true ]; then release_lock || rc=1; fi
   return "$rc"

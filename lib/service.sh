@@ -104,7 +104,7 @@ compute_go_mem_limit_mb() {
     local inventory
     inventory="$(node_meta_bulk)" || return 1
     while IFS=$'\t' read -r _tag protocol _port _mode; do
-      case "$protocol" in vless-argo) count=$((count + 1)) ;; otter) sidecars=$((sidecars + 1)) ;; esac
+      case "$protocol" in vless-argo) count=$((count + 1)) ;; esac
     done <<<"$inventory"
   fi
   if declare -F sub_enabled >/dev/null && sub_enabled; then
@@ -450,15 +450,13 @@ capture_service_runtime_state() {
   mkdir -p "$dir" || return 1
   if service_is_running; then printf '1\n'; else printf '0\n'; fi >"$dir/service-active" || return 1
   : >"$dir/argo-active-tags" || return 1
-  : >"$dir/otter-active-tags" || return 1
   metadata="$(node_meta_bulk)" || return 1
   while IFS=$'\t' read -r tag protocol port _mode; do
     case "$protocol" in
       vless-argo) if argo_node_is_running "$tag"; then printf '%s\n' "$tag" >>"$dir/argo-active-tags" || return 1; fi ;;
-      otter) if otter_node_running "$tag"; then printf '%s\n' "$tag" >>"$dir/otter-active-tags" || return 1; fi ;;
     esac
   done <<<"$metadata"
-  chmod 600 "$dir/service-active" "$dir/argo-active-tags" "$dir/otter-active-tags"
+  chmod 600 "$dir/service-active" "$dir/argo-active-tags"
 }
 
 restore_service_runtime_state() {
@@ -480,15 +478,7 @@ restore_service_runtime_state() {
     [[ "$tag" =~ ^[a-zA-Z0-9_-]+$ ]] || { rc=1; continue; }
     if ! argo_node_is_running "$tag"; then start_argo_node "$tag" || rc=1; fi
   done <"$dir/argo-active-tags"
-  # New snapshots keep Otter's exact active set; older snapshots retain legacy policy.
-  if [ -f "$dir/otter-active-tags" ]; then
-    while IFS=$'\t' read -r tag protocol port _mode; do
-      [ "$protocol" = otter ] || continue
-      if grep -Fxq -- "$tag" "$dir/otter-active-tags"; then
-        otter_start_node "$tag" || rc=1
-      else otter_stop_node "$tag" || rc=1; fi
-    done < <(node_meta_bulk)
-  fi
+  # Legacy protocol sidecars are retired separately; saved active tags never restart them.
   return "$rc"
 }
 
@@ -578,7 +568,7 @@ stop_service() {
   else
     kill_pid_file "${PID_FILE}" "${SINGBOX_BIN}" || return 1
   fi
-  if [ "${SBM_TEST_MODE:-0}" != 1 ]; then otter_stop_all || return 1; fi
+
   if service_is_running; then
     print_err "服务仍在运行，停止失败。"
     return 1
@@ -755,13 +745,7 @@ start_service() {
     return 1
   fi
   print_ok "服务状态：$(service_state)"
-  # 启停对称：stop_service 会停掉 otter 侧车，启动成功但未同步会让 otter 节点
-  # 在主服务"启动成功"后仍处于停止状态（安装/更新/恢复路径都会踩到）。
-  if [ "${SBM_TEST_MODE:-0}" != 1 ] && ! otter_sync_all; then
-    print_err "部分 Otter 侧车未就绪，请检查 singbox-manager-otter-<tag>.service。"
-    return 1
-  fi
-  return 0
+
 }
 
 ensure_singbox_ready() {

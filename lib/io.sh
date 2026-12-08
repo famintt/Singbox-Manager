@@ -117,9 +117,26 @@ url_encode() {
 }
 
 url_encode_many() {
-  # jq 1.6 rejects `--` before the filter; put it after the filter so the
-  # positional values are still treated as data, not options.
-  jq -nr --args '$ARGS.positional[] | @uri' -- "$@"
+  local jq_version jq_major jq_minor value
+
+  jq_version="$(jq --version 2>/dev/null)" || return 1
+  if [[ "${jq_version}" =~ ^jq-([0-9]+)\.([0-9]+) ]]; then
+    jq_major="${BASH_REMATCH[1]}"
+    jq_minor="${BASH_REMATCH[2]}"
+  else
+    for value in "$@"; do
+      url_encode "$value" || return 1
+    done
+    return 0
+  fi
+
+  if (( 10#${jq_major} > 1 || (10#${jq_major} == 1 && 10#${jq_minor} >= 6) )); then
+    jq -nr --args '$ARGS.positional[] | @uri' -- "$@"
+  else
+    for value in "$@"; do
+      url_encode "$value" || return 1
+    done
+  fi
 }
 
 generate_uuid() {

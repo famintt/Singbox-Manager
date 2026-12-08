@@ -14,8 +14,7 @@ settings_schema() {
      "net_tune_fq_quantum", "net_tune_fq_initial_quantum", "net_tune_tcp_limit_output_bytes",
      "bbr_profile", "sub_machine_id", "sub_allow_http_loopback", "sub_shared_write",
      "sub_debug_raw", "sub_debug_retention_hours", "tuic_zero_rtt"] | map({key: ., value: {default: ""}}) | from_entries
-    | .dns_servers = {default: "https://1.1.1.1/dns-query,https://dns.google/dns-query"}
-    | .ot_quic_window = {default: "auto"}'
+    | .dns_servers = {default: "https://1.1.1.1/dns-query,https://dns.google/dns-query"}'
 }
 
 settings_persisted_keys() {
@@ -30,7 +29,7 @@ get_setting() {
     value="${value%.}"
   fi
   case "$key" in
-  dns_servers | bbr_profile | ot_quic_window) settings_validate_value "$key" "${value:-${default}}" || return 1 ;;
+  dns_servers | bbr_profile) settings_validate_value "$key" "${value:-${default}}" || return 1 ;;
   esac
   printf '%s' "${value:-${default}}"
 }
@@ -52,7 +51,7 @@ manager_env_or_setting() {
     __setting_default="$(settings_schema | jq -r --arg key "$__setting_key" '.[$key].default // ""')" || return 1
   fi
   case "$__setting_key" in
-  dns_servers | bbr_profile | ot_quic_window)
+  dns_servers | bbr_profile)
     # Never sanitize malformed bytes into a valid setting.
     __setting_value="${!__setting_key:-}"
     if [ -n "$__setting_value" ]; then
@@ -135,11 +134,6 @@ settings_validate_value() {
     print_err "bbr_profile 无效：应为 aggressive、standard 或 conservative。"
     return 1
     ;;
-  ot_quic_window)
-    case "$2" in "" | auto | default | high) return 0 ;; esac
-    print_err "ot_quic_window 无效：应为 auto、default 或 high。"
-    return 1
-    ;;
   esac
 }
 
@@ -155,7 +149,7 @@ settings_persist_environment() {
   fi
   for __persist_key in "${__persist_keys[@]}"; do
     case "$__persist_key" in
-    dns_servers | bbr_profile | ot_quic_window) __persist_value="${!__persist_key:-}" ;;
+    dns_servers | bbr_profile) __persist_value="${!__persist_key:-}" ;;
     *) __persist_value="$(env_var "$__persist_key")" ;;
     esac
     [ -n "$__persist_value" ] || continue

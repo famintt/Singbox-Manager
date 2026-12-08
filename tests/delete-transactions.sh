@@ -24,7 +24,7 @@ trap 'rm -rf "$TEST_ROOT"' EXIT
 export BASE_DIR="$TEST_ROOT/state" LIB_DIR="$TEST_ROOT/lib" SBM_TEST_MODE=1
 # shellcheck source=../lib/env.sh
 source "$ROOT_DIR/lib/env.sh"
-for module in io storage settings network cert argo otter resources service sub node-auto node-cmd; do
+for module in io storage settings network cert argo resources service sub node-auto node-cmd; do
   # shellcheck source=/dev/null
   source "$ROOT_DIR/lib/$module.sh"
 done

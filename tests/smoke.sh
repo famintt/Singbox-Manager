@@ -337,6 +337,18 @@ json_set_record "${SECRETS_FILE}" "n3" '{"password":"pw456"}'
 assert_eval_true "socks5 链接含用户名密码" 'build_share_link n3 | grep -q "user:pw456@"'
 
 # --- 链接参数编码与域名校验（审查 F-09） ---
+assert_eq "批量 URI 编码保留以横杠开头的字段" $'a%26b.com\n%2Fp\n--arg-test' "$(url_encode_many 'a&b.com' /p --arg-test)"
+assert_eq "jq 1.5 逐项 URI 编码回退" $'a%26b.com\n%2Fp\n--arg-test' "$(
+  _jq_real="$(type -P jq)"
+  jq() {
+    if [[ "$1" == "--version" ]]; then
+      printf '%s\n' 'jq-1.5'
+    else
+      "$_jq_real" "$@"
+    fi
+  }
+  url_encode_many 'a&b.com' /p --arg-test
+)"
 json_set_record "${NODES_FILE}" "n9" '{"protocol":"vless-ws-tls","name":"EN&X","port":443,"preferred_domain":"cdn.example.com","host_domain":"a&b.com","ws_path":"/p","certificate_mode":"custom"}'
 json_set_record "${SECRETS_FILE}" "n9" '{"uuid":"u9"}'
 assert_eval_true "特殊字符 host 被编码" 'build_share_link n9 | grep -q "sni=a%26b.com"'
@@ -544,9 +556,8 @@ assert_eval_false "pid_matches_binary_or_alive 拒绝身份不符进程" 'pid_ma
 # （否则 kill_pid_file 会跳过终止，导致旧进程残留与新实例并存）。
 if [ -d /proc ] && command -v sleep >/dev/null 2>&1; then
   _pb="${TEST_ROOT}/.pidbin"
-  cp /bin/sleep "${_pb}" 2>/dev/null || cp "$(dirname "$(command -v sleep)")/sleep" "${_pb}"
-  chmod +x "${_pb}"
-  "${_pb}" 30 &
+  cp "$(command -v bash)" "${_pb}"
+  "${_pb}" -c 'sleep 30' &
   _pb_pid=$!
   sleep 0.2
   rm -f "${_pb}"
@@ -1170,9 +1181,9 @@ assert_eval_true "dependency_record_package 记录包与基线" \
 assert_eval_true "dependency_purge_packages 默认不动系统包" \
   'DEPENDENCY_PURGE_PACKAGES=0 dependency_purge_packages'
 assert_eval_true "卸载按回执回收核心二进制" \
-  'grep -q "dependency_remove_binary core" lib/install.sh'
+  'grep -q "dependency_remove_binary core" "${ROOT_DIR}/lib/install.sh"'
 assert_eval_true "卸载保留其他管理器可能使用的 mtp 共享入口" \
-  '! grep -q "dependency_remove_binary mtp" lib/install.sh && grep -q "保留 mtp 共享入口" lib/install.sh'
+  '! grep -q "dependency_remove_binary mtp" "${ROOT_DIR}/lib/install.sh" && grep -q "保留 mtp 共享入口" "${ROOT_DIR}/lib/install.sh"'
 rm -rf "${DEP_SCRATCH}" "${BASE_DIR}/dependencies.tsv" "${BASE_DIR}/dependencies.baseline"
 
 # --- 卸载前置校验 -----------------------------------------------------------
@@ -1190,38 +1201,6 @@ assert_eval_true "uninstall_no_mounts 接受普通目录" \
   'uninstall_no_mounts /usr/local/etc/singbox-manager'
 assert_eval_false "uninstall_preflight 拒绝被改写的 BASE_DIR" \
   'BASE_DIR=/tmp/singbox-manager-drift uninstall_preflight'
-
-OT_DIR="$(mktemp -d)"
-otter_generate_cert "${OT_DIR}" "www.apple.com"
-if [ -s "${OT_DIR}/server.crt" ] && [ -s "${OT_DIR}/server.key" ]; then
-  assert_eq "otter 生成 DER 证书" "ok" "ok"
-else
-  assert_eq "otter 生成 DER 证书" "ok" "missing"
-fi
-otter_write_invitation "${OT_DIR}" "1.2.3.4:24444" "www.apple.com" "token-abc" 1
-OT_LINK="$(otter_link_from_invitation "${OT_DIR}" "www.apple.com")"
-case "${OT_LINK}" in
-otter://*#www.apple.com) assert_eq "otter 链接格式" "ok" "ok" ;;
-*) assert_eq "otter 链接格式" "ok" "bad:${OT_LINK:0:16}" ;;
-esac
-case "${OT_LINK}" in
-*"=+"*) assert_eq "otter 链接使用 base64url 无填充" "ok" "bad" ;;
-*) assert_eq "otter 链接使用 base64url 无填充" "ok" "ok" ;;
-esac
-otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 0
-if grep -q 'listen_tcp = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = false' "${OT_DIR}/server.toml"; then
-  assert_eq "otter server.toml 关闭 QUIC" "ok" "ok"
-else
-  assert_eq "otter server.toml 关闭 QUIC" "ok" "bad"
-fi
-otter_write_server_toml "${OT_DIR}" "24444" "token-abc" 1
-if grep -q 'listen_quic = "0.0.0.0:24444"' "${OT_DIR}/server.toml" && grep -q 'enable_quic = true' "${OT_DIR}/server.toml"; then
-  assert_eq "otter server.toml 开启 QUIC" "ok" "ok"
-else
-  assert_eq "otter server.toml 开启 QUIC" "ok" "bad"
-fi
-rm -rf "${OT_DIR}"
-
 # --- cloudflared 固定版本与月度更新机制 ---
 UPSTREAM_ENV="${ROOT_DIR}/metadata/upstream.env"
 assert_eval_true "cloudflared pin 解析出版本" 'grep -qE "^CLOUDFLARED_VERSION=.*2026\.12\.0" "${UPSTREAM_ENV}"'
@@ -1236,36 +1215,33 @@ assert_eval_true "月度更新脚本不调用 GitHub API" '! grep -qE "api\.gith
 assert_eval_true "cloudflared 默认通道为 latest" 'grep -qE "^CLOUDFLARED_CHANNEL=.*latest" "${UPSTREAM_ENV}"'
 assert_eval_true "cloudflared 候选接受 pin/latest 模式" 'grep -q "pin|latest|sha256" "${ROOT_DIR}/lib/install.sh"'
 assert_eval_true "cloudflared 解析失败可感知" 'grep -q "cloudflared 版本解析失败" "${ROOT_DIR}/lib/install.sh"'
-assert_eval_true "停止失败直接传播" 'awk "/^stop_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "停止 \${SERVICE_NAME} 失败"'
+assert_eval_true "停止失败直接传播" 'awk "/^stop_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep "停止 \${SERVICE_NAME} 失败" >/dev/null'
 assert_eval_true "卸载聚合停止失败" 'grep -q "stop_failed" "${ROOT_DIR}/lib/install.sh"'
 assert_eval_true "网页默认追加式安装" 'grep -q "value=\"ins\" selected" "${ROOT_DIR}/interface/index.html"'
-assert_eval_true "TOFU 分支记录摘要" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q cloudflared_record_digest'
+assert_eval_true "TOFU 分支记录摘要" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep cloudflared_record_digest >/dev/null'
 assert_eval_true "cloudflared 通道解析器存在" 'declare -F cloudflared_resolve_target >/dev/null'
 assert_eval_true "cloudflared pin 缓存可写可读" 'cloudflared_record_digest 2099.1.1 amd64 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa && cloudflared_cached_digest 2099.1.1 amd64 | grep -q "^aa"'
 assert_eval_true "latest 通道命中缓存摘要" 'out="$(cloudflared_latest_tag() { printf 2099.1.1; }; CLOUDFLARED_CHANNEL=latest; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.1.1 ] && [ "$b" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] && [ "$c" = latest ]'
-assert_eval_true "latest 新版本显式选择才走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
+assert_eval_true "latest 新版本走 TOFU" 'out="$(cloudflared_latest_tag() { printf 2099.2.2; }; CLOUDFLARED_CHANNEL=latest; CLOUDFLARED_ALLOW_TOFU=1; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$a" = 2099.2.2 ] && [ -z "$b" ] && [ "$c" = tofu ]'
 assert_eval_true "pin 通道不查询最新版" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
 assert_eval_true "latest 查询失败回退固定版本" 'out="$(cloudflared_latest_tag() { return 1; }; CLOUDFLARED_CHANNEL=pin; cloudflared_resolve_target amd64 cloudflared-linux-amd64 2>/dev/null)"; a="${out%%|*}"; r="${out#*|}"; b="${r%%|*}"; c="${r#*|}"; [ "$c" = pin ]'
-assert_eval_true "README 声明月度更新要求" 'grep -q "每月至少检查一次" "${ROOT_DIR}/README.md"'
+assert_eval_true "README 有项目介绍和用法章节" 'grep -q "^面向 Linux 服务器的 sing-box 管理工具" "${ROOT_DIR}/README.md" && grep -q "^## 用法$" "${ROOT_DIR}/README.md"'
 
-# --- 2026-12-04 审计整改断言 ---
-assert_eval_true "otter 官方 fallback 依赖固定摘要" 'grep -q "otter_upstream_sha256" "${ROOT_DIR}/lib/otter.sh" && grep -q "OTTER_UPSTREAM_ARCHIVE_SHA256" "${ROOT_DIR}/metadata/upstream.env"'
-assert_eval_true "otter 官方摘要支持显式覆盖" 'grep -q "OTTER_UPSTREAM_SHA256" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_false "otter 官方分支不再依赖 SHA256SUMS" 'grep -q "SHA256SUMS" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter systemd 单元禁止提权" 'grep -q "^NoNewPrivileges=yes" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter systemd 单元只读系统盘" 'grep -q "^ProtectSystem=strict" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "otter systemd 单元限定可写目录" 'grep -q "^ReadWritePaths=\${dir}" "${ROOT_DIR}/lib/otter.sh"'
-assert_eval_true "start_service 同步 otter 侧车" 'awk "/^start_service\(\)/,/^}/" "${ROOT_DIR}/lib/service.sh" | grep -q "otter_sync_all"'
+
 assert_eval_true "卸载先转存依赖回执再删目录" '[ "$(grep -n "dep_receipt_tmp=" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" -lt "$(grep -n "rm -rf \"\${BASE_DIR}\" \"\${LIB_DIR}\"" "${ROOT_DIR}/lib/install.sh" | head -1 | cut -d: -f1)" ]'
 assert_eval_true "依赖回执路径可被环境变量覆盖" 'grep -q "SBM_DEPENDENCY_RECEIPT_FILE" "${ROOT_DIR}/lib/dependency.sh"'
 
 # --- 菜单 1 与 7 合并（v2.1.11）---
 assert_eval_true "菜单合并为安装/更新（代码+组件+配置）" 'grep -q "1. 安装/更新（代码+组件+配置）" "${ROOT_DIR}/lib/menu.sh"'
 assert_eval_false "菜单不再有独立的更新项目文件" 'grep -q "更新项目文件" "${ROOT_DIR}/lib/menu.sh"'
-assert_eval_true "update_all 先更新代码再装组件" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "MANAGER_CHAIN_UPDATE"'
+assert_eval_true "update_all 先更新代码再装组件" 'awk "/^update_all\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "MANAGER_CHAIN_UPDATE" >/dev/null'
 assert_eval_true "CLI 提供 core 动作" 'grep -q "^  core)" "${ROOT_DIR}/lib/cli.sh"'
 assert_eval_true "菜单 1 调用 update_all" 'sed -n "/case \"\${choice}\" in/,/esac/p" "${ROOT_DIR}/lib/menu.sh" | grep -A1 "^    1)" | grep -q update_all'
 
+assert_eval_true "TOFU 默认关闭（无摘要时回退固定版本）" 'grep -q "CLOUDFLARED_ALLOW_TOFU:-0" "${ROOT_DIR}/lib/install.sh"'
+assert_eval_true "TOFU 摘要先落盘再发布" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | awk "/cloudflared_record_digest/{r=NR} /install_atomic/{i=NR} END{exit !(r>0 && i>0 && r<i)}"'
+assert_eval_true "TOFU 摘要写盘失败即拒绝发布" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "无法写入 cloudflared 摘要缓存；旧文件未改动" >/dev/null'
+assert_eval_true "候选版本探测默认 20 秒并有强制超时" 'awk "/^cloudflared_runtime_version_ok\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "timeout -k 2" >/dev/null && awk "/^cloudflared_runtime_version_ok\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "CLOUDFLARED_RUNTIME_TIMEOUT:-20" >/dev/null'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

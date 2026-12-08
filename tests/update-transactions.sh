@@ -22,7 +22,6 @@ assert_eq() { [ "$1" = "$2" ] || fail "$3"; }
 ACTIVE=1
 ACTIVE_TAGS=old-tunnel
 capture_service_runtime_state() {
-  : >"$1/otter-active-tags"
   printf '%s\n' "$ACTIVE" >"$1/service-active"
   printf '%s\n' "$ACTIVE_TAGS" >"$1/argo-active-tags"
 }
@@ -180,9 +179,13 @@ for signal in INT TERM KILL; do
 done
 echo 'PASS installer INT/TERM rollback and KILL next-process recovery'
 
-# Exercise the actual git HEAD 2.1.0 loader, not a synthetic old entry.
-mkdir -p "$WORK/legacy" "$WORK/current/lib" "$WORK/current/metadata" "$WORK/current/scripts"
-git -C "$ROOT" archive HEAD lib metadata sb.sh mtp.sh scripts/watchdog.sh | tar -x -C "$WORK/legacy"
+# Optional historical acceptance uses a prepared local checkout; never invoke Git.
+if [ -n "${SBM_LEGACY_SOURCE_ROOT:-}" ]; then
+legacy_source="${SBM_LEGACY_SOURCE_ROOT%/}"
+[ -d "$legacy_source/lib" ] && [ -f "$legacy_source/sb.sh" ] || fail 'legacy source fixture missing'
+mkdir -p "$WORK/legacy/scripts" "$WORK/current/lib" "$WORK/current/metadata" "$WORK/current/scripts"
+command cp -a "$legacy_source/lib" "$legacy_source/metadata" "$legacy_source/sb.sh" "$legacy_source/mtp.sh" "$WORK/legacy/"
+command cp "$legacy_source/scripts/watchdog.sh" "$WORK/legacy/scripts/"
 command cp -a "$ROOT/lib/." "$WORK/current/lib/"
 command cp "$ROOT/sb.sh" "$ROOT/mtp.sh" "$ROOT/VERSION" "$WORK/current/"
 command cp "$ROOT/metadata/upstream.env" "$WORK/current/metadata/"
@@ -264,6 +267,9 @@ for activity in 0 1; do
   assert_eq "$(manifest)" "$before" 'standalone cross-entry exact restore'
 done
 echo 'PASS standalone installer loads verified old runtime context and restores active/inactive states'
+else
+  printf 'SKIP historical loader acceptance: set SBM_LEGACY_SOURCE_ROOT to a prepared local 2.1.0 source tree\n'
+fi
 
 # Corrupt/incompatible candidates must leave installed binaries byte-identical.
 fixture candidates
@@ -308,7 +314,7 @@ echo 'PASS binary preflight and mandatory cloudflared SHA/version pairing'
 fixture preflight
 before="$(manifest)"
 if validate_project_generation "$GENERATION" v2.1.0; then fail 'missing required modules accepted'; fi
-for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
+for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo resources tune service sub sub-report install menu cli-add cli; do
   printf ': fixture-module\n' >"$GENERATION/lib/$module.sh"
 done
 validate_project_generation "$GENERATION" v2.1.0

@@ -43,7 +43,6 @@ delete_all_nodes() {
   while IFS= read -r tag; do
     [ -n "$tag" ] || continue
     stop_argo_node "$tag" || { rollback_node_deletion || true; return 1; }
-    otter_remove_node "$tag" || true
     cert_file="$(node_value "$tag" certificate_path)" || { rollback_node_deletion || true; return 1; }
     key_file="$(node_value "$tag" key_path)" || { rollback_node_deletion || true; return 1; }
     remove_node_certificates_checked "$tag" "$cert_file" "$key_file" || { rollback_node_deletion || true; return 1; }
@@ -164,7 +163,6 @@ delete_node() {
     return 1
   fi
   protocol="$(node_value "$tag" protocol)" || { rollback_node_deletion || true; return 1; }
-  otter_remove_node "$tag" || true
   cert_file="$(node_value "$tag" certificate_path)" || { rollback_node_deletion || true; return 1; }
   key_file="$(node_value "$tag" key_path)" || { rollback_node_deletion || true; return 1; }
   if [ "$protocol" = vless-argo ]; then

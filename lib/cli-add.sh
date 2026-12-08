@@ -71,7 +71,7 @@ detect_sni_best() {
     (
       if ! t="$(curl -fsS --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
         -w '%{time_appconnect}' "https://${host}" 2>/dev/null)"; then
-        exit 0
+        t=""
       fi
       printf '%s\t%s\n' "${host}" "${t}" >"${tmp}/${i}"
     ) &
@@ -167,10 +167,6 @@ cli_add() {
       export hypt="${port}"
       [ -n "${sni}" ] && export hy_sni="${sni}"
       ;;
-    otter|ot)
-      export otpt="${port}"
-      [ -n "${sni}" ] && export ot_sni="${sni}"
-      ;;
     socks5)
       export socks5pt="${port}"
       [ -n "${s5user}" ] && export socks5_username="${s5user}"
@@ -187,7 +183,7 @@ cli_add() {
       ;;
     *)
       print_err "不支持的协议：${protocol}"
-      print_info "可选协议：reality snell snell-v5 snell-v6 anytls tuic hysteria2 otter socks5 argo ws ws-cdn"
+      print_info "可选协议：reality snell snell-v5 snell-v6 anytls tuic hysteria2 socks5 argo ws ws-cdn"
       return 2
       ;;
   esac

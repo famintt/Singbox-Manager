@@ -319,7 +319,7 @@ sub_report() {
   fi
   print_ok "订阅已上报：${url}"
   printf '原始兼容链接：%s?format=links\n' "$url"
-  printf 'Clash（含 Otter/Snell）：%s?format=clash&otter=1&snell=all\n' "$url"
+  printf 'Clash（含 Snell）：%s?format=clash&snell=all\n' "$url"
   return 0
 }
 

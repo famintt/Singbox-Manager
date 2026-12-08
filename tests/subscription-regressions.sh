@@ -362,7 +362,8 @@ case_worker_manual_receipt() {
   assert_no_secrets "$(sub_dir)/report-receipt.json"
   grep -q '人工覆盖' "$BASE_DIR/output" || fail 'manual coverage warning missing'
   grep -q '?format=links' "$BASE_DIR/output" || fail 'exact links output missing'
-  grep -q '?format=clash&otter=1&snell=all' "$BASE_DIR/output" || fail 'extended Clash output missing'
+  grep -q '?format=clash&snell=all' "$BASE_DIR/output" || fail 'extended Clash output missing'
+  if grep -qi 'otter' "$BASE_DIR/output"; then fail 'retired protocol advertised'; fi
 }
 case_worker_rejected_receipt() {
   prepare_legacy_worker
