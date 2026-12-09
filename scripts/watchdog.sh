@@ -421,24 +421,28 @@ require_bash4
 if ! try_acquire_lock; then
   exit 0
 fi
-sanitize_permissions
+# v2.3.4：单步失败不再中断整轮。旧写法在 set -e 下遇到一次非零返回就退出，
+# 后面的 argo/订阅/指标与权限收敛全被跳过；改为累积失败码，末尾统一退出。
+rc=0
+sanitize_permissions || rc=1
 # Recovery owns the lock and must finish before any consumer reads or recreates runtime state.
 if ! recover_pending_transactions; then
   print_err "事务恢复未完成，本轮 watchdog 已停止；恢复标记保留。"
   release_lock
   exit 1
 fi
-ensure_log_rotation
+ensure_log_rotation || rc=1
 reconcile_state || true
-ensure_singbox
+ensure_singbox || rc=1
 # SEC-04：SOCKS5 白名单的 INPUT 跳转不随服务重启恢复（宿主重启、systemd restart
 # 都会丢），而 sing-box 一起来就已经在监听。watchdog 每分钟补一次，把暴露窗口
 # 压到一分钟内；这不是零暴露保证（要零暴露需宿主级持久化或命名 unit 的
 # ExecStartPost，见 README 的运维说明）。
 socks5_whitelist_apply || true
 reapply_net_tune_qdisc || true
-ensure_argo_nodes
+ensure_argo_nodes || rc=1
 ensure_sub || true
-write_metrics_line
-sanitize_permissions
+write_metrics_line || rc=1
+sanitize_permissions || rc=1
 release_lock
+exit "$rc"
