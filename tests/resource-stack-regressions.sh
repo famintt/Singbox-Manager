@@ -21,7 +21,17 @@ print_err() { printf '%s\n' "$*" >&2; }
 core="$(compute_go_mem_limit_mb core)"; argo="$(compute_go_mem_limit_mb argo)"
 [ "$core" -ge 24 ] && [ "$argo" -ge 16 ]
 [ "$((core * 3 + argo * 2 + 128 + 16 + 3 * 16))" -le 512 ]
+
 RESOURCE_DISABLE_OTHER_MANAGERS=1
 resource_other_manager_counts
 [ "$RESOURCE_OTHER_CORE_COUNT:$RESOURCE_OTHER_ARGO_COUNT:$RESOURCE_OTHER_AUX_COUNT" = 0:0:0 ]
+# Small host (122MiB) co-hosting another manager: one core plus one Argo tunnel
+# must still be accepted, with GOMEMLIMIT floors of 16MiB/12MiB.
+print_warn() { :; }
+effective_memory_kb() { printf 124928; }
+node_meta_bulk() { printf 'a\tvless-argo\t12000\ttemp\n'; }
+resource_other_manager_counts() { RESOURCE_OTHER_CORE_COUNT=1; RESOURCE_OTHER_ARGO_COUNT=1; RESOURCE_OTHER_AUX_COUNT=1; RESOURCE_OTHER_SUB_MB=8; }
+core="$(compute_go_mem_limit_mb core)"; argo="$(compute_go_mem_limit_mb argo)"
+[ "$core" -ge 16 ] && [ "$argo" -ge 12 ]
+[ "$((core * 2 + argo + 32 + 8 + 16))" -le 128 ]
 printf 'resource-stack: protocol ownership, cross-manager capacity and isolated fixture passed\n'

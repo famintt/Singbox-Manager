@@ -347,10 +347,18 @@ render_config() {
     return 1
   fi
   # S4：落盘前用 sing-box 校验 tmp，失败则删除 tmp、保留旧配置并报错（fail-closed）
-  if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ] && ! run_bounded "${SINGBOX_BIN}" check -c "${tmp}" >/dev/null 2>&1; then
-    rm -f "${tmp}"
-    print_err "sing-box check 失败，已拒绝覆盖现有配置（旧配置保留）。"
-    return 1
+  if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ]; then
+    local check_out=""
+    if ! check_out="$(run_bounded "${SINGBOX_BIN}" check -c "${tmp}" 2>&1)"; then
+      rm -f "${tmp}"
+      print_err "sing-box check 失败，已拒绝覆盖现有配置（旧配置保留）。"
+      if [ -n "${check_out}" ]; then
+        printf '%s\n' "${check_out}" | tail -n 5 | while IFS= read -r line; do
+          print_err "  ${line}"
+        done
+      fi
+      return 1
+    fi
   fi
   if ! settings_persist_environment dns_servers bbr_profile tuic_zero_rtt; then
     rm -f "${tmp}"

@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.3.2"
+PROJECT_VERSION="v2.3.3"
 PACKAGE_NAME="singbox-manager-${PROJECT_VERSION}.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="c46588fc8965ee894ca92ce48796cf9fdf117ef80f123a900b61fc1e873dbef5"
+PACKAGE_SHA256="191a337df2fe684930a71710b6ae44cef63f6e8745c9ce02c3f3992c2dbcb6a3"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
@@ -212,7 +212,7 @@ EOF
   fi
   if [ "$failed" = 0 ]; then
     if [ -f "$txn/runtime-managed" ]; then
-      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags otter-active-tags || failed=1
+      tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv runtime-managed service-active argo-active-tags || failed=1
     else
       tar -cf "$txn/snapshot.tar" -C "$txn" backup paths.tsv || failed=1
     fi
@@ -349,7 +349,7 @@ validate_project_archive() {
 validate_project_generation() {
   local root="$1" tag="$2" file version module
   [ -d "$root/lib" ] && [ ! -L "$root/lib" ] && [ -f "$root/metadata/upstream.env" ] || return 1
-  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo otter resources tune service sub sub-report install menu cli-add cli; do
+  for module in env io fmt storage dependency settings network cert render links node-add node-spec node-auto node-cmd argo resources tune service sub sub-report install menu cli-add cli; do
     [ -f "$root/lib/$module.sh" ] && [ ! -L "$root/lib/$module.sh" ] || return 1
   done
   for file in "$root/sb.sh" "$root/mtp.sh" "$root/scripts/watchdog.sh" "$root/metadata/upstream.env" "$root"/lib/*.sh; do

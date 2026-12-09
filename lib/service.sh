@@ -99,7 +99,10 @@ compute_go_mem_limit_mb() {
   total_mb=$((total_kb / 1024))
   [ "$total_mb" -gt 0 ] || return 1
   # Reserve OS/native allocations first; divide the remaining Go budget across all tunnels.
-  reserve=$((total_mb / 4)); [ "$reserve" -ge 32 ] || reserve=32
+  # Scale the native reserve with the host: a flat 32MiB reserve eats a quarter of
+  # a 128MiB box before any tunnel is budgeted.
+  reserve=$((total_mb / 4)); [ "$reserve" -ge 24 ] || reserve=24
+  [ "$reserve" -le $((total_mb / 3)) ] || reserve=$((total_mb / 3))
   if [ -f "${NODES_FILE:-}" ]; then
     local inventory
     inventory="$(node_meta_bulk)" || return 1
@@ -115,7 +118,9 @@ compute_go_mem_limit_mb() {
   cores=$((1 + RESOURCE_OTHER_CORE_COUNT))
   count=$((count + RESOURCE_OTHER_ARGO_COUNT)); sidecars=$((sidecars + RESOURCE_OTHER_AUX_COUNT))
   sub_mb=$((sub_mb + RESOURCE_OTHER_SUB_MB))
-  pool=$((total_mb - reserve - sub_mb - sidecars * 16))
+  local sidecar_mb=16
+  [ "$total_mb" -ge 256 ] || sidecar_mb=8
+  pool=$((total_mb - reserve - sub_mb - sidecars * sidecar_mb))
   [ "$pool" -ge 24 ] || { print_err "系统及侧车预留后内存不足。"; return 1; }
   pct="${SBM_GOMEM_LIMIT_PCT:-60}"
   [[ "$pct" =~ ^[1-9][0-9]?$ ]] && [ "$pct" -le 85 ] || return 1
@@ -124,8 +129,14 @@ compute_go_mem_limit_mb() {
   pool=$((pool * 85 / 100))
   if [ "$count" -gt 0 ]; then core_mb=$((pool * pct / 100 / cores)); argo_mb=$(((pool - core_mb * cores) / count))
   else core_mb=$((pool / cores)); argo_mb=0; fi
+  # Hard floors keep a single Go process from thrashing; the advisory band
+  # (below 24/16) is a warning, not a refusal, so small hosts can still run one
+  # core plus one Argo tunnel alongside another manager.
+  if [ "$core_mb" -lt 16 ] || { [ "$count" -gt 0 ] && [ "$argo_mb" -lt 10 ]; }; then
+    print_err "内存预算不足：${total_mb}MiB，核心 ${core_mb}MiB / Argo ${argo_mb}MiB（含同机其它管理器占用）；请减少节点。"; return 1
+  fi
   if [ "$core_mb" -lt 24 ] || { [ "$count" -gt 0 ] && [ "$argo_mb" -lt 16 ]; }; then
-    print_err "内存预算不足：${total_mb}MiB / ${count} 个 Argo；请减少节点。"; return 1
+    print_warn "内存偏紧：核心 GOMEMLIMIT=${core_mb}MiB、Argo=${argo_mb}MiB；同机共存时转发可能变慢。"
   fi
   case "$role" in core) printf '%s' "$core_mb" ;; argo) [ "$argo_mb" -gt 0 ] || argo_mb=16; printf '%s' "$argo_mb" ;; *) return 1 ;; esac
 }

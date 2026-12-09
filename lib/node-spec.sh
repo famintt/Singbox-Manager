@@ -89,6 +89,19 @@ auto_argo_local_port() {
     printf '%s' "${v}"
     return 0
   fi
+  # Default local port. If another manager (for example a Mihomo Argo node)
+  # already holds 8001, pick the next free port instead of dropping the node.
+  if declare -F port_available >/dev/null && ! port_available 8001; then
+    local candidate
+    for candidate in {8002..8050}; do
+      if port_available "$candidate"; then
+        print_warn "默认 Argo 本地端口 8001 已被占用，改用 ${candidate}。"
+        printf '%s' "$candidate"
+        return 0
+      fi
+    done
+    print_warn "默认 Argo 本地端口 8001 已被占用，且 8002-8050 无空闲端口。"
+  fi
   printf '8001'
 }
 auto_positive_or_default() {

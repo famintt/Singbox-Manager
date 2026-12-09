@@ -56,6 +56,18 @@ _generate_self_signed() {
       rm -f "${extfile}"
     fi
   done
+  # 兜底：openssl 不可用或参数不被支持时，用 sing-box 自带的证书生成器（无外部依赖）。
+  if [ -n "${SINGBOX_BIN:-}" ] && [ -x "${SINGBOX_BIN}" ]; then
+    local gen_dir
+    gen_dir="$(mktemp -d "${CERT_DIR}/.gen.XXXXXX" 2>/dev/null)" || return 1
+    if (cd "${gen_dir}" && "${SINGBOX_BIN}" generate tls-keypair "${domain}" >/dev/null 2>&1) &&
+      [ -s "${gen_dir}/${domain}.crt" ] && [ -s "${gen_dir}/${domain}.key" ]; then
+      mv "${gen_dir}/${domain}.crt" "${cert_file}" && mv "${gen_dir}/${domain}.key" "${key_file}"
+      rm -rf "${gen_dir}"
+      return 0
+    fi
+    rm -rf "${gen_dir}"
+  fi
   return 1
 }
 
@@ -275,7 +287,10 @@ prompt_certificate_bundle() {
     mode="$(prompt_choice "证书模式 (self-signed/custom)" "self-signed")"
     case "$mode" in
     self-signed | self | quick)
-      pair="$(ensure_tls_material "$tag" "$default_domain")"
+      if ! pair="$(ensure_tls_material "$tag" "$default_domain")"; then
+        print_err "自签证书生成失败，节点 ${tag} 未创建。"
+        return 1
+      fi
       printf 'self-signed|%s|%s' "${pair%|*}" "${pair#*|}"
       return 0
       ;;
