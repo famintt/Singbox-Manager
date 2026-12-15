@@ -212,7 +212,7 @@ tcp_probeable_node_count() {
     printf '0'
     return 0
   }
-  inventory="$(node_meta_bulk)" || return 1
+  inventory="${1-$(node_meta_bulk)}" || return 1
   while IFS=$'\t' read -r tag protocol _port _argo; do
     [ -n "${tag}" ] || continue
     if tcp_probeable_protocol "${protocol}"; then
@@ -226,7 +226,7 @@ any_node_port_alive() {
   local tag port protocol _argo _status=1 inventory
   local -a jobs=()
   [ -f "${NODES_FILE}" ] || return 1
-  inventory="$(node_meta_bulk)" || return 1
+  inventory="${1-$(node_meta_bulk)}" || return 1
   if [ "${SBM_PROBE_PARALLEL:-1}" = "1" ]; then
     # A2：全节点端口并行探活，任一成功即判定存活；
     # 10 个死节点从串行 ≈20s 降到 ≈SBM_PROBE_TIMEOUT_S（默认 2s）。
@@ -280,10 +280,11 @@ any_node_port_alive() {
 #   1=存在 TCP 节点但全部不可探活（假死候选）
 #   2=无可 TCP 探活节点（全 UDP/空，不适用，调用方以进程存活为准）
 singbox_probe_status() {
-  local cnt
-  cnt="$(tcp_probeable_node_count)"
+  local cnt inventory
+  inventory="$(node_meta_bulk)" || return 1
+  cnt="$(tcp_probeable_node_count "$inventory")" || return 1
   [ "${cnt}" -gt 0 ] || return 2
-  if any_node_port_alive; then
+  if any_node_port_alive "$inventory"; then
     return 0
   fi
   return 1

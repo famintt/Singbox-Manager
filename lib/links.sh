@@ -3,6 +3,21 @@ set -eEuo pipefail
 
 umask 077
 
+share_endpoint() {
+  local address
+  address="$(manager_env_or_setting direct_host "")" || return 1
+  if [ -z "$address" ]; then address="$(manager_env_or_setting server_ip "")" || return 1; fi
+  if [ -n "${address:-${1:-}}" ]; then printf '%s' "${address:-$1}"; else get_public_ip; fi
+}
+
+share_link_lines() {
+  local address="$1" record link
+  node_meta_records | while IFS= read -r record; do
+    link="$(build_share_link "${record%%$'\x1f'*}" "$address" "$record")" || return 1
+    if [ -n "$link" ]; then printf '%s\n' "$link" || return 1; fi
+  done
+}
+
 build_share_link() {
   local tag="$1"
   local public_ip="${2:-}"
@@ -12,16 +27,14 @@ build_share_link() {
   # 在批量生成多条链接时互相覆盖（曾导致 CDN 链接串用上一条的 sni/path）。
   local cdn_sni_enc cdn_sni_enc2 ws_path_enc sni_enc host_enc password_enc name_enc
 
-  # 单次 jq 批量取出全部字段（nodes+secrets），替代逐字段 node_value/secret_value
-  # 的多次 jq 进程（每次 sbm list/sub 对每个节点可省十次左右 jq 启动）
-  node_meta_array "$tag"
+  node_meta_array "$tag" "${3:-}" || return 1
   protocol="${NODE_META[0]}"
   name="${NODE_META[1]}"
   port="${NODE_META[2]}"
   uuid="${NODE_META[3]}"
   password="${NODE_META[4]}"
   public_key="${NODE_META[6]}"
-  short_id="${NODE_META[7]}"
+  short_id="${NODE_META[7]%%,*}"
   reality_server="${NODE_META[8]}"
   tls_server="${NODE_META[9]}"
   preferred_domain="${NODE_META[10]}"
@@ -34,17 +47,7 @@ build_share_link() {
   certificate_path="${NODE_META[17]}"
   endpoint_domain="${NODE_META[19]}"
   username="${NODE_META[24]}"
-  # 支持外部一次性传入解析好的公网 IP（第 2 参），便于订阅/列表在一次网络探测后
-  # 复用，避免 N 个节点重复探测；未传时回退进程内缓存探测。
-  direct_host="$(manager_env_or_setting "direct_host" "")"
-  server_ip="$(manager_env_or_setting "server_ip" "")"
-  if [ -n "${direct_host}" ]; then
-    public_ip="${direct_host}"
-  elif [ -n "${server_ip}" ]; then
-    public_ip="${server_ip}"
-  else
-    public_ip="${public_ip:-$(get_public_ip)}"
-  fi
+  if [ "$#" -lt 3 ]; then public_ip="$(share_endpoint "$public_ip")" || return 1; fi
   host="$(wrap_host "$public_ip")"
 
   case "$protocol" in
@@ -114,8 +117,7 @@ EOF
     printf '#%s' "$(url_encode "$name")"
     ;;
   snell)
-    snell_version="$(node_value "$tag" "snell_version")"
-    snell_version="${snell_version:-6}"
+    snell_version="${NODE_META[25]:-6}"
     snell_name="${name//,/，}"
     # Snell 没有官方 URI 标准；输出 Loon/Surge 通用代理行，Sub-Store 可直接解析。
     printf '%s = snell, %s, %s, psk=%s, version=%s, reuse=true, tfo=true\n' \

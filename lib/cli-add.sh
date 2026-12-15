@@ -44,6 +44,7 @@ random_free_port() {
       return 0
     fi
   done
+  port_available 443 || return 1
   printf '%s' "443"
 }
 
@@ -62,34 +63,30 @@ EOF
 }
 
 detect_sni_best() {
-  local host t best="" best_t="999" tmp f i=0 pid
+  local host timing best tmp index=0 pid
   local -a pids=()
   command -v curl >/dev/null 2>&1 || return 1
   tmp="$(mktemp -d 2>/dev/null)" || return 1
   while IFS= read -r host; do
     [ -n "${host}" ] || continue
     (
-      if ! t="$(curl -fsS --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
-        -w '%{time_appconnect}' "https://${host}" 2>/dev/null)"; then
-        t=""
-      fi
-      printf '%s\t%s\n' "${host}" "${t}" >"${tmp}/${i}"
+      timing="$(curl -fsS --head --http2 --tlsv1.3 -o /dev/null --connect-timeout 3 --max-time 6 \
+        -w '%{time_appconnect}\t%{http_version}' "https://${host}" 2>/dev/null)" || exit 0
+      printf '%s\t%s\n' "${host}" "${timing}" >"${tmp}/${index}"
     ) &
     pids+=("$!")
-    i=$((i + 1))
+    index=$((index + 1))
   done < <(sni_candidates)
   for pid in "${pids[@]}"; do
     wait "${pid}" 2>/dev/null || true
   done
-  for f in "${tmp}"/*; do
-    [ -f "${f}" ] || continue
-    IFS=$'\t' read -r host t <"${f}" || continue
-    [[ "${t}" =~ ^[0-9]+([.][0-9]+)?$ ]] || continue
-    if awk -v a="${t}" -v b="${best_t}" 'BEGIN { exit !(a > 0 && a < b) }'; then
-      best="${host}"
-      best_t="${t}"
-    fi
-  done
+  best="$(LC_ALL=C awk -F '\t' '
+    NF == 3 && $3 == "2" && $2 ~ /^[0-9]+([.][0-9]+)?$/ && $2 + 0 > 0 && (!fastest || $2 + 0 < fastest) {
+      fastest = $2 + 0
+      host = $1
+    }
+    END { if (host != "") print host }
+  ' "${tmp}"/* 2>/dev/null)" || best=""
   rm -rf -- "${tmp}"
   [ -n "${best}" ] || return 1
   printf '%s' "${best}"
@@ -108,11 +105,16 @@ cli_sni() {
 
 cli_add() {
   require_root
-  local protocol="" port="" name="" sni="" uuid="" password="" s5user="" s5pass="" server_ip="" direct_host="" argo_host="" argo_port=""
+  local protocol="" port="" name="" sni="" uuid="" password="" s5user="" s5pass="" server_ip="" direct_host="" argo_host="" argo_port="" port_supplied=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --protocol|--port|--name|--sni|--uuid|--password|--socks5-username|--socks5-password|--server-ip|--direct-host|--argo-cdn-host|--argo-cdn-port)
+        [ "$#" -ge 2 ] || { print_err "$1 缺少参数值"; return 2; }
+        ;;
+    esac
+    case "$1" in
       --protocol) protocol="${2:-}"; shift 2 ;;
-      --port) port="${2:-}"; shift 2 ;;
+      --port) port="$2"; port_supplied=true; shift 2 ;;
       --name) name="${2:-}"; shift 2 ;;
       --sni) sni="${2:-}"; shift 2 ;;
       --uuid) uuid="${2:-}"; shift 2 ;;
@@ -128,18 +130,20 @@ cli_add() {
     esac
   done
   [ -n "${protocol}" ] || { print_err "缺少 --protocol"; cli_add_usage; return 2; }
-  [[ "${port}" =~ ^[0-9]+$ ]] || port="$(random_free_port)"
-  # 端口范围校验
-  if [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
+  if [ "$port_supplied" = false ]; then
+    port="$(random_free_port)" || { print_err "未找到可用端口"; return 1; }
+  fi
+  if ! [[ "${port}" =~ ^[0-9]{1,5}$ ]] || [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
     print_err "端口无效：${port}"; return 2
   fi
+  port=$((10#$port))
   [ -n "${name}" ] || name="${protocol}-${port}"
   if [ "${sni}" = "auto" ]; then
     sni="$(detect_sni_best || printf 'pypi.org')"
   fi
   export name
   [ -n "${uuid}" ] && export uuid
-  [ -n "${password}" ] && export passwd
+  [ -n "${password}" ] && export passwd="${password}"
   [ -n "${server_ip}" ] && export server_ip
   [ -n "${direct_host}" ] && export direct_host
   case "${protocol,,}" in

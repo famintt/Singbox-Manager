@@ -10,7 +10,7 @@ sbm_load_all
 init_storage
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 effective_memory_kb() { printf '%s' "$TEST_MEMORY"; }
-for tuple in '65536 4194304 8388608' '262144 8388608 33554432' '524288 16777216 67108864'; do
+for tuple in '65536 4194304 8388608' '262144 8388608 33554432' '524288 16777216 67108864' '1048576 33554432 67108864'; do
   read -r TEST_MEMORY stream connection <<<"$tuple"
   [ "$(render_quic_windows)" = "$stream $connection" ] || fail window_tier
 done
@@ -27,6 +27,10 @@ mv "$TEMP/nodes" "$NODES_FILE"
 render_inbound_for_tag hy2 | jq -e '.up_mbps==400 and .down_mbps==800' >/dev/null || fail explicit_bandwidth
 TEST_MEMORY=65536
 render_inbound_for_tag tuic | jq -e '.stream_receive_window==4194304 and .connection_receive_window==8388608' >/dev/null || fail direct_render_rechecks_memory
+TEST_MEMORY=1048576
+for tag in tuic hy2; do
+  render_inbound_for_tag "$tag" | jq -e '.stream_receive_window==33554432 and .connection_receive_window==67108864' >/dev/null || fail large_host_stream_window
+done
 effective_memory_kb() { printf 'probe\n' >>"$TEMP/memory-probes"; printf '%s' "$TEST_MEMORY"; }
 SINGBOX_BIN="$TEMP/no-core" render_config >/dev/null
 [ "$(wc -l <"$TEMP/memory-probes")" -eq 1 ] || fail repeated_capacity_probe

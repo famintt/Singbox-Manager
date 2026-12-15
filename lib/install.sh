@@ -46,8 +46,9 @@ required_commands() {
   printf '%s\n' timeout stat sort tail dirname mkdir curl tar jq openssl awk sed grep find head mktemp install nohup tr hostname kill rm mv chmod cat cp sha256sum readlink sleep
   if systemd_available; then
     printf '%s\n' systemctl
-  elif openrc_available; then
-    printf '%s\n' rc-service rc-update
+  else
+    printf '%s\n' setpriv
+    if openrc_available; then printf '%s\n' rc-service rc-update; fi
   fi
 }
 
@@ -76,7 +77,9 @@ ensure_dependencies() {
       packages=(ca-certificates curl tar jq openssl procps iproute2 util-linux findutils grep sed gawk coreutils)
     fi
 
-    pkg_install "${packages[@]}"
+    pkg_install "${packages[@]}" || return 1
+  elif command_exists apk && ! apk info -e gcompat >/dev/null 2>&1; then
+    pkg_install gcompat || return 1
   fi
   verify_runtime_prereqs
 }
@@ -89,6 +92,10 @@ verify_runtime_prereqs() {
 
   if ! command_exists ss && ! command_exists netstat; then
     missing+=("ss/netstat")
+  fi
+  if command_exists apk && ! apk info -e gcompat >/dev/null 2>&1; then
+    print_err 'Alpine 缺少 sing-box 运行时依赖 gcompat，请执行 apk add --no-cache gcompat。'
+    return 1
   fi
 
   if [ "${#missing[@]}" -gt 0 ]; then

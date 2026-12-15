@@ -57,10 +57,11 @@ jq -n --arg cert "$CERT_DIR/fixture.crt" --arg key "$CERT_DIR/fixture.key" --arg
 jq -n --arg private "$_private" --slurpfile nodes "$NODES_FILE" '
   $nodes[0] | with_entries(.value={uuid:"00000000-0000-4000-8000-000000000001",password:"fixture-password",private_key:$private})
   | .xudp_tls.private_key=""' >"$SECRETS_FILE"
-bbr_profile=conservative render_config
+ip_version=6 bbr_profile=conservative render_config
 "$SINGBOX_BIN" check -c "$CONFIG_FILE"
 jq -e '
   (.inbounds|length)==11 and (.route|has("sniff")|not) and
+  .dns.strategy == "prefer_ipv6" and .route.default_domain_resolver.server == .dns.servers[0].tag and
   all(.inbounds[]; (has("tcp_keep_alive_interval")|not) and (if has("tcp_keep_alive") then .tcp_keep_alive|type=="string" else true end)) and
   ([.inbounds[]|select(.type=="snell")|.version]|sort)==[5,6] and
   ([.inbounds[]|select(.tag=="hy2")][0].bbr_profile)=="conservative" and
@@ -82,7 +83,7 @@ _dns_urls=(
 )
 for _url in "${_dns_urls[@]}"; do
   _dns="$(dns_servers="$_url" render_dns_object)"
-  jq -n --argjson dns "$_dns" '$dns + {outbounds:[{type:"direct",tag:"direct"}],route:{final:"direct",default_domain_resolver:{server:"bootstrap"}}}' >"$TEST_ROOT/dns-check.json"
+  jq -n --argjson dns "$_dns" '$dns + {outbounds:[{type:"direct",tag:"direct"}],route:{final:"direct",default_domain_resolver:{server:$dns.dns.final}}}' >"$TEST_ROOT/dns-check.json"
   "$SINGBOX_BIN" check -c "$TEST_ROOT/dns-check.json"
 done
 printf 'PASS: 7 DNS transport URL fixtures pass real 1.14.0 check.\n'

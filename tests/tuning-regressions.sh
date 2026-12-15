@@ -17,6 +17,18 @@ sub_enabled() { return 1; }
 print_err() { printf '%s\n' "$*" >&2; }
 print_warn() { :; }; print_ok() { :; }
 getconf() { printf 4096; }
+(
+  unset NET_TUNE_MEM_KB
+  effective_memory_kb() { printf 'probe\n' >>"$TEMP/capacity"; printf 131072; }
+  net_tune_values
+  [ "$(wc -l <"$TEMP/capacity")" -eq 1 ]
+  id() { printf 0; }
+  command_exists() { return 0; }
+  net_tune_default_iface() { printf fixture; }
+  tc() { printf 'qdisc fq quantum 18028 initial_quantum 90140\n'; }
+  reapply_net_tune_qdisc
+  [ "$(wc -l <"$TEMP/capacity")" -eq 1 ]
+)
 for mb in 64 128 256 512 1024 4096; do
   NET_TUNE_MEM_KB=$((mb * 1024))
   net_tune_values

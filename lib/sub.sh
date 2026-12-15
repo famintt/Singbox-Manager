@@ -362,31 +362,21 @@ sub_links_file() {
 
 # 生成订阅内容：节点链接一行一个，再整体 base64（订阅客户端标准格式）。
 sub_build_file() {
-  local dir pub token tmp links_tmp public_ip tag link
+  local dir pub token tmp links_tmp public_ip
   dir="$(sub_dir)"
   pub="$(sub_public_dir)"
   ensure_dir_mode "${dir}" 700
   ensure_dir_mode "${pub}" 700
   token="$(sub_token)"
   # 串行探测：避免在部分 Alpine/Bash 组合下，命令替换内的并行 wait 反复空转。
-  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
-    public_ip=""
-  else
-    public_ip="$(SBM_IP_PROBE_PARALLEL=0 get_public_ip 2>/dev/null || true)"
-  fi
+  public_ip="$(SBM_IP_PROBE_PARALLEL=0 share_endpoint)" || return 1
   tmp="$(mktemp "${pub}/.sub.XXXXXX")" || return 1
   links_tmp="$(mktemp "${dir}/.links.XXXXXX")" || {
     rm -f "${tmp}"
     return 1
   }
 
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    link="$(build_share_link "${tag}" "${public_ip}" 2>/dev/null || true)"
-    [ -n "${link}" ] && printf '%s\n' "${link}" >>"${links_tmp}"
-  done < <(iter_node_tags)
-
-  if [ ! -s "${links_tmp}" ]; then
+  if ! share_link_lines "$public_ip" >"$links_tmp" || [ ! -s "${links_tmp}" ]; then
     rm -f "${tmp}" "${links_tmp}"
     print_warn "当前没有可写入订阅的节点。"
     return 1

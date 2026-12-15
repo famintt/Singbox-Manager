@@ -11,7 +11,7 @@ sni_candidates() { printf '%s\n' failed.example fast.example; }
 curl() {
   case "$*" in
     *failed.example*) printf '0.000000'; return 22 ;;
-    *fast.example*) printf '0.250000'; return 0 ;;
+    *fast.example*) printf '0.250000\t2'; return 0 ;;
     *) return 2 ;;
   esac
 }

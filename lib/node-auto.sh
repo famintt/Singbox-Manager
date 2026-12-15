@@ -23,7 +23,7 @@ resolve_short_ids() {
   IFS=',' read -r -a tokens <<<"${raw}"
   for tok in "${tokens[@]}"; do
     if [[ "${tok}" =~ ^[0-9a-fA-F]+$ ]] && [ $((${#tok} % 2)) -eq 0 ] &&
-      [ "${#tok}" -ge 2 ] && [ "${#tok}" -le 32 ]; then
+      [ "${#tok}" -ge 2 ] && [ "${#tok}" -le 16 ]; then
       if [ -n "${out}" ]; then
         out="${out},"
       fi
@@ -34,40 +34,35 @@ resolve_short_ids() {
   printf '%s' "${out}"
 }
 
-tls_sni_auto() {
-  local key="$1" fallback="$2" raw mode
-  raw="$(env_var "${key}")"
-  mode="$(env_var "cert")"
-  mode="${mode:-self}"
-  case "${raw,,}" in
-  "")
-    env_domain_or_default "${key}" "${fallback}"
-    ;;
-  auto)
-    if [ "${mode}" = "custom" ]; then
+auto_resolve_sni() {
+  local spec key fallback raw selected detected="" probed=false mode
+  mode="$(env_var cert)"
+  for spec in "$@"; do
+    fallback="$DEFAULT_TLS_SERVER"
+    case "${spec%% *}" in
+      vless-reality) key=vl_sni; fallback="$DEFAULT_REALITY_SERVER" ;;
+      tuic-v5) key=tu_sni ;;
+      anytls) key=any_sni ;;
+      hy2) key=hy_sni ;;
+      *) continue ;;
+    esac
+    raw="$(env_var "$key")"
+    if [ "$key" = vl_sni ] && [ -z "$raw" ]; then raw=auto; fi
+    if [ "${raw,,}" != auto ]; then
+      selected="$(env_domain_or_default "$key" "$fallback")" || return 1
+    elif [ "$key" != vl_sni ] && [ "$mode" = custom ]; then
       print_warn "${key}=auto 不能用于自定义证书，回退 ${fallback}；请填写证书域名。"
-      printf '%s' "${fallback}"
-      return 0
+      selected="$fallback"
+    else
+      if [ "$probed" = false ]; then
+        print_info '正在并行检测 SNI（TLS 1.3 + HTTP/2）...'
+        detected="$(detect_sni_best 2>/dev/null)" || detected=""
+        probed=true
+      fi
+      selected="${detected:-$fallback}"
     fi
-    # BUG-07：tls_sni_auto 总在 $(...) 子 shell 里调用，赋值 TLS_SNI_AUTO_CACHE
-    # 只活在那个子 shell，父进程永远读不到 → 每次调用都重新探测（rep 一次要探
-    # 四遍，最坏几分钟）。改为写运行时缓存文件，跨子 shell 生效。
-    local cache_file="${RUNTIME_DIR}/tls_sni_auto.cache"
-    if [ -s "${cache_file}" ]; then
-      head -n 1 "${cache_file}"
-      return 0
-    fi
-    print_info "正在检测 TLS SNI（TLS 1.3 + HTTP/2，自签证书）..." >&2
-    local detected
-    detected="$(TLS_SNI_AUTO_CACHE="" detect_sni_best 2>/dev/null || printf '%s' "${fallback}")"
-    [ -n "${detected}" ] || detected="${fallback}"
-    printf '%s\n' "${detected}" >"${cache_file}" 2>/dev/null || true
-    printf '%s' "${detected}"
-    ;;
-  *)
-    env_domain_or_default "${key}" "${fallback}"
-    ;;
-  esac
+    printf -v "ENV_${key^^}" '%s' "$selected"
+  done
 }
 
 auto_cert_bundle() {
@@ -527,7 +522,7 @@ auto_install() {
   local tag port spec line backup_dir
   local added=0 failed=0
   local -a specs=()
-  local ENV_NAME ENV_UUID ENV_PASSWD
+  local ENV_NAME ENV_UUID ENV_PASSWD ENV_SN_VERSION
   local ENV_VL_SNI ENV_TU_SNI ENV_ANY_SNI ENV_HY_SNI ENV_WS_HOST ENV_WS_PATH ENV_CDN_HOST
   local ENV_WS_MODE ENV_CDN_PORT
   local ENV_ARGO_CDN_HOST ENV_ARGO_CDN_PORT
@@ -565,6 +560,7 @@ auto_install() {
   # Resolve first-use tunnel dependencies before snapshotting or restarting services.
   if auto_argo_requested; then ensure_argo_dependency || return 1; fi
   ensure_singbox_ready
+  auto_resolve_sni "${specs[@]}" || return 1
   # 已有安装时 ensure_singbox_ready 不会重跑 install_core；每次 rep/ins 都补应用一次
   # 网络调优，保证升级到固定 BBR+fq 参数后无需手动进菜单。刚走完 install_core
   # 的本轮已应用过，避免重复打印/重复写 sysctl。
@@ -591,25 +587,7 @@ auto_install() {
   ENV_NAME="$(env_var "name")"
   ENV_UUID="$(env_var "uuid")"
   ENV_PASSWD="$(env_var "passwd")"
-  # 域名类环境变量经白名单校验，非法值回退内置默认。
-  # Reality SNI 探测（detect_sni_best，串行探测 ~30 个候选域名）仅在确有 Reality 节点时
-  # 执行：此前每次 rep/ins 都无条件探测（最坏数分钟且无输出），在受限出网/NAT 机上
-  # 会撑爆 SSH 空闲窗口被掐断，也让无 Reality 的部署白白等待。
-  ENV_VL_SNI_RAW="$(env_var "vl_sni")"
-  if [ -z "${ENV_VL_SNI_RAW}" ] || [ "${ENV_VL_SNI_RAW,,}" = "auto" ]; then
-    if printf '%s\n' "${specs[@]}" | grep -q '^vless-reality '; then
-      print_info "正在探测 Reality SNI（TLS 1.3 + HTTP/2，通常 10-60 秒）..."
-      ENV_VL_SNI="$(detect_sni_best 2>/dev/null || printf '%s' "${DEFAULT_REALITY_SERVER}")"
-    else
-      ENV_VL_SNI="${DEFAULT_REALITY_SERVER}"
-    fi
-  else
-    ENV_VL_SNI="$(env_domain_or_default "vl_sni" "${DEFAULT_REALITY_SERVER}")"
-  fi
-  ENV_TU_SNI="$(tls_sni_auto "tu_sni" "${DEFAULT_TLS_SERVER}")"
-  ENV_ANY_SNI="$(tls_sni_auto "any_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_SN_VERSION="$(env_var "sn_version")"
-  ENV_HY_SNI="$(tls_sni_auto "hy_sni" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_HOST="$(env_domain_or_default "ws_host" "${DEFAULT_TLS_SERVER}")"
   ENV_WS_PATH="$(env_var "ws_path")"
   ENV_WS_MODE="$(env_var "ws_mode")"

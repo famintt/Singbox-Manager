@@ -57,16 +57,13 @@ delete_all_nodes() {
 
 print_node_list() {
   local idx=1
-  local tag protocol name port public_ip link rows
-  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
-    public_ip=""
-  else
-    public_ip="$(get_public_ip)"
-  fi
-  rows="$(jq -r 'to_entries[] | [.key, (.value.protocol // "" | tostring | gsub("[\t\r\n]"; " ")), (.value.name // "" | tostring | gsub("[\t\r\n]"; " ")), ((.value.port // "") | tostring)] | @tsv' "${NODES_FILE}" 2>/dev/null || true)"
-  while IFS=$'\t' read -r tag protocol name port; do
-    [ -n "${tag}" ] || continue
-    link="$(build_share_link "$tag" "$public_ip")"
+  local tag protocol name port public_ip link record rows
+  rows="$(node_meta_records '' stored)" || return 1
+  if [ -z "$rows" ]; then echo "当前没有节点。"; return 0; fi
+  public_ip="$(share_endpoint)" || return 1
+  while IFS= read -r record; do
+    IFS=$'\x1f' read -r tag protocol name port _ <<<"$record"
+    link="$(build_share_link "$tag" "$public_ip" "$record")" || return 1
     # 名称一行、链接单独一行（链接顶格且前后留空行），方便终端里双击/三击
     # 整行复制；不再把"链接: "前缀和 URL 混在同一行。
     echo "${idx}. ${name} | ${protocol} | 端口: ${port}"
@@ -80,29 +77,19 @@ print_node_list() {
     idx=$((idx + 1))
   done <<<"${rows}"
 
-  if [ "${idx}" -eq 1 ]; then
-    echo "当前没有节点。"
-  fi
 }
 
 sub_command() {
   local out_file="${1:-}"
-  local links="" tag content public_ip
+  local links content public_ip
   init_storage
-  if [ -n "$(manager_env_or_setting "direct_host" "")" ] || [ -n "$(manager_env_or_setting "server_ip" "")" ]; then
-    public_ip=""
-  else
-    public_ip="$(get_public_ip)"
-  fi
-  while IFS= read -r tag; do
-    [ -n "${tag}" ] || continue
-    links+="$(build_share_link "${tag}" "$public_ip")"$'\n'
-  done < <(iter_node_tags)
-  if [ -z "${links//[$'\n']/}" ]; then
+  public_ip="$(share_endpoint)" || return 1
+  links="$(share_link_lines "$public_ip")" || return 1
+  if [ -z "$links" ]; then
     print_err "当前没有可输出的节点。"
     return 1
   fi
-  content="$(printf '%s' "${links}" | base64 | tr -d '\n')"
+  content="$(printf '%s\n' "${links}" | base64 | tr -d '\n')" || return 1
   if [ -n "${out_file}" ]; then
     printf '%s\n' "${content}" >"${out_file}"
     chmod 600 "${out_file}" 2>/dev/null || true

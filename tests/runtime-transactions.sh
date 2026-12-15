@@ -187,8 +187,9 @@ inherited-lock)
   release_lock
   ;;
 pid-lifecycle)
-  binary="$(readlink -f "$(command -v sleep)")"
-  "$binary" 30 &
+  sleep_bin="$(command -v sleep)"
+  binary="$(readlink -f "$sleep_bin")"
+  "$sleep_bin" 30 &
   child=$!
   trap 'kill "$child" 2>/dev/null || true; rm -rf "$TEST_ROOT"' EXIT
   write_pid_file "$PID_FILE" "$child"

@@ -35,13 +35,12 @@ render_dns_object() {
     return 1
   fi
   case "$(manager_env_or_setting "ip_version" "4")" in
-  6 | v6) __strategy="ipv4_and_ipv6" ;;
+  6 | v6) __strategy="prefer_ipv6" ;;
   *) __strategy="prefer_ipv4" ;;
   esac
-  # Hostname upstreams bootstrap through a literal-IP resolver. The default route
-  # also uses it, so default DNS is not claimed to be encrypted end to end.
   jq -n --argjson servers "$__servers" --arg strategy "$__strategy" '{dns: {
-    servers: ($servers + [{type: "udp", tag: "bootstrap", server: "8.8.8.8"}]),
+    servers: (($servers | .[0].tag = "primary") + [{type: "udp", tag: "bootstrap", server: "8.8.8.8"}]),
+    final: "primary",
     disable_cache: false,
     cache_capacity: 4096,
     strategy: $strategy
@@ -266,7 +265,9 @@ render_quic_windows() {
   local memory
   memory="$(effective_memory_kb)" || return 1
   [[ "$memory" =~ ^[0-9]+$ ]] || memory=131072
-  if [ "$memory" -ge 524288 ]; then
+  if [ "$memory" -ge 1048576 ]; then
+    printf '33554432 67108864\n'
+  elif [ "$memory" -ge 524288 ]; then
     printf '16777216 67108864\n'
   elif [ "$memory" -ge 262144 ]; then
     printf '8388608 33554432\n'
@@ -279,13 +280,9 @@ render_config() {
   # The first QUIC node fills this render's capacity/policy cache. TCP-only
   # renders do no memory probing; later nodes reuse values without subshells.
   local __render_capacity_cache=1 __render_quic_stream='' __render_quic_conn='' __render_tuic_zero_rtt=''
-  local inbounds_json tmp tags dns_object experimental_object __tfo __tka_iv
+  local tmp dns_object experimental_object __tfo __tka_iv record
   dns_object="$(render_dns_object)" || return 1
   migrate_custom_certificates || return 1
-  if ! tags="$(iter_node_tags)"; then
-    print_err "读取节点列表失败。"
-    return 1
-  fi
   # Resolve global TCP options once for this render, never across render calls.
   case "$(manager_env_or_setting "tcp_fast_open" "")" in
   "" | 1) __tfo=true ;;
@@ -293,26 +290,7 @@ render_config() {
   esac
   __tka_iv="$(manager_env_or_setting "tcp_keep_alive_interval" "")"
   [[ "${__tka_iv}" =~ ^[0-9]+(ms|[smh])$ ]] || __tka_iv="30s"
-  if ! inbounds_json="$(
-    while IFS= read -r tag; do
-      [ -n "${tag}" ] || continue
-      render_inbound_for_tag "${tag}" "$__tfo" "$__tka_iv" || exit 1
-    done <<<"$tags"
-  )"; then
-    print_err "生成 sing-box 入站配置失败。"
-    return 1
-  fi
-
-  if [ -n "${inbounds_json}" ]; then
-    if ! inbounds_json="$(printf '%s\n' "${inbounds_json}" | jq -s '.')"; then
-      print_err "合并 sing-box 入站配置失败。"
-      return 1
-    fi
-  else
-    inbounds_json='[]'
-  fi
-
-  tmp="$(mktemp "${BASE_DIR}/.config.XXXXXX")"
+  tmp="$(mktemp "${BASE_DIR}/.config.XXXXXX")" || return 1
   # 数据面日志等级可调（warn/info/debug），生产默认 warn 降低高负载磁盘 IO
   local log_level
   log_level="$(manager_env_or_setting "log_level" "")"
@@ -327,20 +305,22 @@ render_config() {
     rm -f "${tmp}"
     return 1
   fi
-  if ! jq -n --arg log_path "${BASE_DIR}/logs/sing-box.log" --arg log_level "${log_level}" --argjson inbounds "${inbounds_json}" --argjson dns_object "${dns_object}" --argjson experimental "${experimental_object}" '{
+  if ! node_meta_records | while IFS= read -r record; do
+    render_inbound_for_tag "${record%%$'\x1f'*}" "$__tfo" "$__tka_iv" "$record" || return 1
+  done | jq -s --arg log_path "${BASE_DIR}/logs/sing-box.log" --arg log_level "${log_level}" --argjson dns_object "${dns_object}" --argjson experimental "${experimental_object}" '{
     log: {
       level: $log_level,
       timestamp: true,
       output: $log_path
     },
-    inbounds: $inbounds,
+    inbounds: .,
     outbounds: [
       { type: "direct", tag: "direct" }
     ],
     route: ({
       final: "direct",
       auto_detect_interface: true
-    } + (if ($dns_object | has("dns")) then { default_domain_resolver: { server: "bootstrap" } } else {} end))
+    } + (if ($dns_object | has("dns")) then { default_domain_resolver: { server: $dns_object.dns.final } } else {} end))
   } + $dns_object + $experimental' >"${tmp}"; then
     rm -f "${tmp}"
     print_err "写入 sing-box 配置失败。"
@@ -371,19 +351,17 @@ render_config() {
   fi
 }
 
-node_meta() {
-  local tag="$1"
-  # 单进程 jq 合并 nodes+secrets 输出 25 个字段（每行一个，空值输出空行），
-  # 字段路径与 node_value/secret_value（.[$tag][$field]）完全一致；
-  # 渲染/分享链接按节点仅启动 1 次 jq，替代逐字段 node_value/secret_value 的多次启动。
-  # 输出用"每行一个字段"而非 tab 分隔：bash 的 read/cut 会合并连续 tab 并吞掉空字段，
-  # 空行则能被 while read 完整保留。
-  jq -n -r --arg tag "$tag" \
-    --rawfile nodes "${NODES_FILE}" \
-    --rawfile secrets "${SECRETS_FILE}" '
-    ($nodes | fromjson | .[$tag] // {}) as $n |
-    ($secrets | fromjson | .[$tag] // {}) as $s |
+node_meta_records() {
+  jq -nr --arg requested "${1:-}" --arg order "${2:-sorted}" \
+    --slurpfile records "${NODES_FILE}" --slurpfile credentials "${SECRETS_FILE}" '
+    def state: if length == 1 and (.[0] | type) == "object" then .[0] else error("invalid state file") end;
+    ($records | state) as $nodes |
+    ($credentials | state) as $secrets |
+    (if $requested != "" then $requested elif $order == "stored" then $nodes | keys_unsorted[] else $nodes | keys[] end) as $tag |
+    ($nodes[$tag] // {}) as $n |
+    ($secrets[$tag] // {}) as $s |
     [
+      $tag,
       ($n.protocol // ""),
       ($n.name // ""),
       (($n.port // "") | tostring),
@@ -408,29 +386,33 @@ node_meta() {
       ($s.argo_token // ""),
       (($n.up_mbps // "") | tostring),
       (($n.down_mbps // "") | tostring),
-      ($n.username // "")
-    ] | .[]
+      ($n.username // ""),
+      ($n.snell_version // 6)
+    ] | map(tostring) | if any(.[]; test("[\\x00\\r\\n\\x1f]")) then error("invalid metadata delimiter") else join("\u001f") end
   '
 }
 
+node_meta() {
+  local -a NODE_META
+  node_meta_array "$1" || return 1
+  printf '%s\n' "${NODE_META[@]:0:25}"
+}
+
 node_meta_array() {
-  local tag="$1" i=0 _f
-  NODE_META=()
-  while IFS= read -r _f; do
-    NODE_META[i++]="${_f%$'\r'}"
-    [ "$i" -ge 25 ] && break
-  done < <(node_meta "$tag")
-  while [ "$i" -lt 25 ]; do NODE_META[i++]=""; done
+  local tag="$1" record="${2:-}"
+  if [ -z "$record" ]; then record="$(node_meta_records "$tag")" || return 1; fi
+  [ "${record%%$'\x1f'*}" = "$tag" ] || return 1
+  IFS=$'\x1f' read -r -a NODE_META <<<"${record#*$'\x1f'}"
+  [ "${#NODE_META[@]}" -eq 26 ]
 }
 
 render_inbound_for_tag() {
   local tag="$1"
-  local protocol name port uuid password cert_file key_file ws_path reality_server tls_server
+  local protocol name port uuid password username cert_file key_file ws_path reality_server tls_server
   local up_mbps down_mbps __bbr_profile private_key short_id snell_version __zero_rtt __quic_stream __quic_conn
   local __tfo="${2:-}" __tka_iv="${3:-}"
 
-  # 单次 jq 批量取出 nodes+secrets 全部字段，替代逐字段 node_value/secret_value（每节点省多次 jq 启动）
-  node_meta_array "$tag"
+  node_meta_array "$tag" "${4:-}" || return 1
   protocol="${NODE_META[0]}"
   name="${NODE_META[1]}"
   port="${NODE_META[2]}"
@@ -519,8 +501,7 @@ render_inbound_for_tag() {
         }'
     ;;
   snell)
-    snell_version="$(node_value "$tag" "snell_version")"
-    snell_version="${snell_version:-6}"
+    snell_version="${NODE_META[25]:-6}"
     jq -n \
       --arg tag "$tag" \
       --arg password "$password" \

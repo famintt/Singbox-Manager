@@ -28,7 +28,7 @@ fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 json_is() { printf '%s' "$1" | jq -e "$2" >/dev/null || fail "$3"; pass "$3"; }
 
 json_is "$(dns_servers='https://doh.example:8443/custom-query/a%20b,h3://[2001:db8::1]:9443/other' render_dns_object)" \
-  '.dns.servers[0] == {type:"https",server:"doh.example",server_port:8443,path:"/custom-query/a%20b",domain_resolver:"bootstrap"} and .dns.servers[1] == {type:"h3",server:"2001:db8::1",server_port:9443,path:"/other"}' 'path, port, and IPv6 remain distinct fields'
+  '.dns.servers[0] == {tag:"primary",type:"https",server:"doh.example",server_port:8443,path:"/custom-query/a%20b",domain_resolver:"bootstrap"} and .dns.servers[1] == {type:"h3",server:"2001:db8::1",server_port:9443,path:"/other"}' 'path, port, and IPv6 remain distinct fields'
 json_is "$(dns_servers='udp://1.1.1.1:5353,tcp://[::1]:5354,tls://dns.example:8853,quic://[::1]:8854' render_dns_object)" \
   '[.dns.servers[0:4][] | .type] == ["udp","tcp","tls","quic"] and .dns.servers[1].server == "::1" and .dns.servers[2].server_port == 8853' 'all supported non-HTTP transports parse'
 json_is "$(dns_servers='https://doh.example' render_dns_object)" '.dns.servers[0].path == "/dns-query"' 'absent path uses explicit wire-format endpoint'
@@ -57,6 +57,7 @@ render_config
 jq -S '{dns,inbounds}' "$CONFIG_FILE" >"$TEST_ROOT/second.json"
 cmp -s "$TEST_ROOT/first.json" "$TEST_ROOT/second.json" || fail 'DNS or HY2 BBR changed on second render'
 json_is "$(cat "$CONFIG_FILE")" '.inbounds[0].bbr_profile == "conservative" and .dns.servers[0].path == "/custom-query/a%20b"' 'DNS and HY2 BBR persist across commands'
+json_is "$(cat "$CONFIG_FILE")" '.route.default_domain_resolver.server == .dns.servers[0].tag and .dns.final == "primary" and .dns.servers[0].domain_resolver == "bootstrap"' 'the selected DNS server handles normal resolution'
 dns_servers=off render_config
 render_config
 json_is "$(cat "$CONFIG_FILE")" 'has("dns")|not' 'explicit DNS off remains off on the next render'
@@ -183,5 +184,19 @@ done < <(iter_node_tags) | jq -sS 'sort_by(.tag)' >"$TEST_ROOT/direct-inbounds.j
 jq -S '.inbounds | sort_by(.tag)' "$CONFIG_FILE" >"$TEST_ROOT/batch-inbounds.json"
 cmp -s "$TEST_ROOT/direct-inbounds.json" "$TEST_ROOT/batch-inbounds.json" || fail 'batched TCP options changed mixed-protocol inbound output'
 pass 'batched mixed-protocol inbounds match direct-call output'
+
+jq -n 'reduce range(0;180) as $idx ({}; .["entry-\($idx)"] = {protocol:"socks5",username:"fixture",port:(30000 + $idx)})' >"$NODES_FILE"
+jq 'map_values({password:("x" * 1024)})' "$NODES_FILE" >"$SECRETS_FILE"
+render_config || fail 'large render failed'
+jq -e '(.inbounds | length) == 180 and (.inbounds[179].users[0].password | length) == 1024' "$CONFIG_FILE" >/dev/null || fail 'large render was truncated'
+cp "$CONFIG_FILE" "$TEST_ROOT/large-config"
+jq '.bad={protocol:"unknown"}' "$NODES_FILE" >"$TEST_ROOT/bad-nodes"
+mv "$TEST_ROOT/bad-nodes" "$NODES_FILE"
+if render_config >/dev/null 2>&1; then fail 'partial inbound stream replaced config'; fi
+cmp -s "$CONFIG_FILE" "$TEST_ROOT/large-config" || fail 'failed stream changed configuration'
+printf '%s\n' '{"bad":{"protocol":"socks5","port":30000,"name":"first\nsecond"}}' >"$NODES_FILE"
+if render_config >/dev/null 2>&1; then fail 'invalid record separator accepted'; fi
+cmp -s "$CONFIG_FILE" "$TEST_ROOT/large-config" || fail 'failed metadata read changed configuration'
+pass 'large render bypasses the Linux argument size limit and failed streams preserve configuration'
 
 printf 'PASS: %s configuration regression groups\n' "$passes"

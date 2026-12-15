@@ -268,7 +268,7 @@ migrate_custom_certificate_bundle() {
 
 migrate_custom_certificates() {
   local tags tag
-  if ! tags="$(iter_node_tags)"; then
+  if ! tags="$(jq -r 'to_entries[] | select(.value.certificate_mode == "custom") | .key' "$NODES_FILE")"; then
     print_err "读取节点列表失败。"
     return 1
   fi

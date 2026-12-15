@@ -56,7 +56,7 @@ net_tune_mem_kb() {
 
 net_tune_buffer_mb() {
   local value mem_kb max_mb
-  mem_kb="$(net_tune_mem_kb)"
+  mem_kb="${1:-$(net_tune_mem_kb)}"
   [[ "$mem_kb" =~ ^[0-9]+$ ]] && [ "$mem_kb" -gt 0 ] || mem_kb=131072
   # Cap explicit values too: a stale setting must not allocate oversized
   # per-socket buffers after a VPS is moved to a smaller memory plan.
@@ -74,9 +74,9 @@ net_tune_buffer_mb() {
 # tcp_mem 使用「页」为单位，返回 low pressure max。
 net_tune_tcp_mem_pages() {
   local mem_kb page_size pages max_pages cap_pages floor_pages low pressure
-  mem_kb="$(net_tune_mem_kb)"
+  mem_kb="${1:-$(net_tune_mem_kb)}"
   [[ "${mem_kb}" =~ ^[0-9]+$ ]] && [ "${mem_kb}" -gt 0 ] || mem_kb=262144
-  page_size="$(getconf PAGESIZE 2>/dev/null || printf '4096')"
+  page_size="${2:-$(getconf PAGESIZE 2>/dev/null || printf '4096')}"
   [[ "${page_size}" =~ ^[0-9]+$ ]] && [ "${page_size}" -gt 0 ] || page_size=4096
   pages=$((mem_kb * 1024 / page_size))
   [ "${pages}" -gt 0 ] || pages=262144
@@ -92,20 +92,26 @@ net_tune_tcp_mem_pages() {
   printf '%s %s %s' "${low}" "${pressure}" "${max_pages}"
 }
 
-net_tune_values() {
-  local buffer_mb mem_kb tcp_output page_size
+net_tune_fq_values() {
   NET_TUNE_FQ_QUANTUM="$(net_tune_number "net_tune_fq_quantum" "${NET_TUNE_FQ_QUANTUM}")"
   NET_TUNE_FQ_INITIAL_QUANTUM="$(net_tune_number "net_tune_fq_initial_quantum" "${NET_TUNE_FQ_INITIAL_QUANTUM}")"
-  buffer_mb="$(net_tune_buffer_mb)"
+}
+
+net_tune_values() {
+  local buffer_mb mem_kb tcp_output page_size
+  net_tune_fq_values
+  mem_kb="$(net_tune_mem_kb)"
+  [[ "$mem_kb" =~ ^[1-9][0-9]*$ ]] || mem_kb=131072
+  page_size="$(getconf PAGESIZE 2>/dev/null || printf 4096)"
+  [[ "$page_size" =~ ^[1-9][0-9]*$ ]] || page_size=4096
+  buffer_mb="$(net_tune_buffer_mb "$mem_kb")"
   NET_TUNE_BUFFER_MB="${buffer_mb}"
   NET_TUNE_SOCKET_BUFFER_MAX_BYTES=$((buffer_mb * 1024 * 1024))
   NET_TUNE_SOCKET_DEFAULT_BYTES=$((NET_TUNE_SOCKET_BUFFER_MAX_BYTES / 64))
   [ "$NET_TUNE_SOCKET_DEFAULT_BYTES" -le 262144 ] || NET_TUNE_SOCKET_DEFAULT_BYTES=262144
   NET_TUNE_TCP_RMEM_MAX=$((buffer_mb * 1024 * 1024))
   NET_TUNE_TCP_WMEM_MAX=$((buffer_mb * 1024 * 1024))
-  NET_TUNE_TCP_MEM="$(net_tune_tcp_mem_pages)"
-  mem_kb="$(net_tune_mem_kb)"
-  [[ "$mem_kb" =~ ^[1-9][0-9]*$ ]] || mem_kb=131072
+  NET_TUNE_TCP_MEM="$(net_tune_tcp_mem_pages "$mem_kb" "$page_size")"
   if [ "$mem_kb" -lt 262144 ]; then
     NET_TUNE_UDP_MIN_BYTES=4096
     NET_TUNE_NETDEV_BACKLOG=1024
@@ -125,8 +131,6 @@ net_tune_values() {
     NET_TUNE_TCP_MAX_SYN_BACKLOG=8192
     tcp_output=4194304
   fi
-  page_size="$(getconf PAGESIZE 2>/dev/null || printf 4096)"
-  [[ "$page_size" =~ ^[1-9][0-9]*$ ]] || page_size=4096
   [ "$NET_TUNE_UDP_MIN_BYTES" -ge "$page_size" ] || NET_TUNE_UDP_MIN_BYTES="$page_size"
   NET_TUNE_TCP_LIMIT_OUTPUT_BYTES="$(net_tune_number "net_tune_tcp_limit_output_bytes" "$tcp_output")"
   [ "$NET_TUNE_TCP_LIMIT_OUTPUT_BYTES" -le "$tcp_output" ] || NET_TUNE_TCP_LIMIT_OUTPUT_BYTES="$tcp_output"
@@ -339,12 +343,12 @@ reapply_net_tune_qdisc() {
   [ "$(id -u 2>/dev/null || echo 1)" = "0" ] || return 0
   [ "${SBM_TEST_MODE:-0}" = "1" ] && return 0
   command_exists tc || return 0
-  net_tune_values
   local iface qdisc
   iface="$(net_tune_default_iface)" || return 0
   qdisc="$(tc qdisc show dev "${iface}" 2>/dev/null || true)"
+  [[ "$qdisc" != *noqueue* ]] || return 0
+  net_tune_fq_values
   case "${qdisc}" in
-  *noqueue*) return 0 ;;
   *"quantum ${NET_TUNE_FQ_QUANTUM}"*"initial_quantum ${NET_TUNE_FQ_INITIAL_QUANTUM}"*) return 0 ;;
   esac
   tc qdisc replace dev "${iface}" root fq quantum "${NET_TUNE_FQ_QUANTUM}" \

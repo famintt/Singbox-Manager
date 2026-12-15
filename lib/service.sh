@@ -676,17 +676,16 @@ await_tcp_ports() {
 verify_data_plane_ready() {
   # 全节点仅需 protocol/port 两字段：用 node_meta_bulk 一次 jq 拿到（9.3 jq 批量化）
   # 字段顺序同 node_value：protocol / port；node_meta_bulk 输出 4 列，argo_mode 用占位列吸收（F-09）
-  local tag protocol port _argo ports="" tcp_count
+  local tag protocol port _argo ports="" tcp_count=0 inventory
   [ -f "${NODES_FILE}" ] || return 0
+  inventory="$(node_meta_bulk)" || return 1
   while IFS=$'\t' read -r tag protocol port _argo; do
     [ -n "${tag}" ] || continue
-    case "${protocol}" in
-    vless-reality | snell | vless-xudp | vless-ws-tls | anytls | vless-argo | socks5)
-      ports="${ports} ${port}"
-      ;;
-    esac
-  done < <(node_meta_bulk)
-  tcp_count="$(tcp_probeable_node_count)"
+    tcp_probeable_protocol "$protocol" || continue
+    [[ "$port" =~ ^[0-9]{1,5}$ ]] || return 1
+    ports="${ports} ${port}"
+    tcp_count=$((tcp_count + 1))
+  done <<<"$inventory"
   if [ "${tcp_count}" -eq 0 ]; then
     print_info "当前无 TCP 类入站节点（均为 UDP 或空），跳过端口就绪探活。"
     return 0

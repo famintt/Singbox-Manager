@@ -82,6 +82,10 @@ assert_eval_true "UI 提醒 Mihomo 最低内核" 'grep -q "Mihomo 1.19.34 或以
 assert_eval_true "CLI snell 默认 v6" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 6 ]; }; cli_add --protocol snell --port 24443)'
 assert_eval_true "CLI 显式 snell-v5 保留 v5" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 5 ]; }; cli_add --protocol snell-v5 --port 24443)'
 assert_eval_true "CLI 显式 snell-v6 为 v6" '(require_root() { :; }; auto_install() { [ "${sn_version}" = 6 ]; }; cli_add --protocol snell-v6 --port 24443)'
+assert_eval_true "CLI 传递指定密码并规范化十进制端口" '(require_root() { :; }; auto_install() { [ "$passwd:$hypt" = "fixture test:8443" ]; }; cli_add --protocol hy2 --port 08443 --password "fixture test")'
+assert_eval_false "CLI 拒绝非法端口" '(require_root() { :; }; auto_install() { :; }; cli_add --protocol hy2 --port invalid)'
+assert_eval_false "CLI 拒绝缺少参数值" '(require_root() { :; }; auto_install() { :; }; cli_add --protocol hy2 --port)'
+assert_eval_false "端口全忙时不能直接回退 443" '(port_available() { return 1; }; random_free_port)'
 assert_eval_false "UI 不再暴露 XUDP 安全层选项" 'grep -q "vx_security" "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 证书默认自签" 'grep -q '\''id="ws_cert_mode"'\'' "${ROOT_DIR}/interface/index.html" && grep -q '\''value="self" selected'\'' "${ROOT_DIR}/interface/index.html"'
 assert_eval_true "UI WS 自定义证书默认隐藏" 'grep -q '\''id="ws-custom-cert" style="display:none"'\'' "${ROOT_DIR}/interface/index.html"'
@@ -229,6 +233,8 @@ json_set_record "${SECRETS_FILE}" "nmulti" '{"uuid":"u-1","private_key":"pk_x"}'
 tmpcfg="$(mktemp "${TEST_ROOT}/cfg.XXXXXX")"
 render_inbound_for_tag nmulti >"${tmpcfg}" 2>/dev/null
 assert_eval_true "multi short_id 渲染为数组" 'jq -e ".tls.reality.short_id == [\"ab01\",\"cd02\",\"ef03\"]" "${tmpcfg}" >/dev/null'
+assert_eval_true "Reality 链接仅输出首个 short_id" 'build_share_link nmulti | grep -q "sid=ab01&type=tcp"'
+assert_eq "过滤多于 8 字节的 short_id" '0123456789abcdef' "$(resolve_short_ids '0123456789abcdef,0123456789abcdef00')"
 rm -f "${tmpcfg}"
 assert_eval_true "resolve_short_ids 过滤非法项(保持大小写规范)" '[ "$(resolve_short_ids "AB01,xyz,cd0,EF02")" = "ab01,ef02" ]'
 assert_eval_false "resolve_short_ids 全非法返回失败" 'resolve_short_ids "zz,123,x0"'
@@ -757,7 +763,7 @@ rm -f "${tmpcfg}"
 # 1.14.0 起服务器数含 bootstrap（域名型 server 的 domain_resolver），independent_cache 已移除
 assert_eval_true "B4 dns_servers 空 => 默认双源加密 DNS+bootstrap" '( render_dns_object ) | jq -e "(.dns.servers | length) == 3 and (.dns | has(\"independent_cache\") | not) and .dns.disable_cache == false and .dns.cache_capacity == 4096 and .dns.strategy == \"prefer_ipv4\""'
 assert_eval_true "B4 双源显式渲染 dns 块(含 bootstrap)" '( dns_servers="https://1.1.1.1/dns-query,https://dns.google/resolve" render_dns_object ) | jq -e "(.dns.servers | length) == 3 and .dns.strategy == \"prefer_ipv4\""'
-assert_eval_true "B4 ip_version=6 => strategy ipv4_and_ipv6" '( ip_version=6 render_dns_object ) | jq -e ".dns.strategy == \"ipv4_and_ipv6\""'
+assert_eval_true "B4 ip_version=6 => strategy prefer_ipv6" '( ip_version=6 render_dns_object ) | jq -e ".dns.strategy == \"prefer_ipv6\""'
 assert_eval_true "B4 dns_servers=off 整体关闭" '( dns_servers=off render_dns_object ) | jq -e "has(\"dns\") | not"'
 assert_eval_true "B4 dns_servers=none 整体关闭" '( dns_servers=none render_dns_object ) | jq -e "has(\"dns\") | not"'
 assert_eval_false "B4 非法 scheme 明确失败" '( dns_servers="http://plain" render_dns_object >"${TEST_ROOT}/dns-invalid.json" )'
