@@ -1248,6 +1248,12 @@ assert_eval_true "TOFU 默认关闭（无摘要时回退固定版本）" 'grep -
 assert_eval_true "TOFU 摘要先落盘再发布" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | awk "/cloudflared_record_digest/{r=NR} /install_atomic/{i=NR} END{exit !(r>0 && i>0 && r<i)}"'
 assert_eval_true "TOFU 摘要写盘失败即拒绝发布" 'awk "/^install_cloudflared_candidate\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "无法写入 cloudflared 摘要缓存；旧文件未改动" >/dev/null'
 assert_eval_true "候选版本探测默认 20 秒并有强制超时" 'awk "/^cloudflared_runtime_version_ok\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "timeout -k 2" >/dev/null && awk "/^cloudflared_runtime_version_ok\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep "CLOUDFLARED_RUNTIME_TIMEOUT:-20" >/dev/null'
+
+# --- v2.3.7 无 git 的版本发现（releases/latest 网页重定向）---
+assert_eval_true "latest_release_tag 跟随 releases/latest 网页重定向" 'out="$(command_exists() { return 0; }; curl() { printf "%s" "https://github.com/famintt/Singbox-Manager/releases/tag/v9.9.9"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.9" ]'
+assert_eval_true "latest_release_tag 重定向失败后仍可回退 git 协议" 'grep -q "git ls-remote" <(declare -f latest_release_tag)'
+assert_eval_true "update_script 不再硬性要求 git" '! awk "/^update_script\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "未安装 git"'
+assert_eval_true "cloudflared_latest_tag 在无 git 时走网页重定向" 'out="$(command_exists() { [ "$1" = git ] && return 1; return 0; }; curl() { printf "%s" "https://github.com/cloudflare/cloudflared/releases/tag/2099.1.1"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.1.1" ]'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

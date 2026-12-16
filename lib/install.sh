@@ -550,7 +550,7 @@ cloudflared_resolve_target() {
   fi
   latest="$(cloudflared_latest_tag 2>/dev/null || true)"
   if [ -z "$latest" ]; then
-    print_warn "无法获取 cloudflared 最新版本（网络或 git 不可用），使用固定版本 ${version}。"
+    print_warn "无法获取 cloudflared 最新版本（网络不可用），使用固定版本 ${version}。"
     printf '%s|%s|pin\n' "$version" "$expected"
     return 0
   fi
@@ -651,15 +651,11 @@ read_update_stage() {
 }
 
 update_script() {
-  local latest_tag="${1:-${SBM_UPDATE_VERSION:-}}" refs
-  # 常规 git 协议发现 tag；无 git 时必须显式指定，绝不调用发布 API。
+  local latest_tag="${1:-${SBM_UPDATE_VERSION:-}}"
+  # 无显式版本时跟随公开 Release 网页重定向发现 tag（无需 git），
+  # 失败再回退 git 协议；绝不调用 GitHub REST/GraphQL API。
   if [ -z "$latest_tag" ]; then
-    if ! command_exists git; then
-      print_err "未安装 git；请设置 SBM_UPDATE_VERSION=vX.Y.Z 后重试。"
-      return 1
-    fi
-    refs="$(git ls-remote --tags --refs "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" 2>/dev/null)" || return 1
-    latest_tag="$(printf '%s\n' "$refs" | sed -n 's@.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$@\1@p' | sort -V | tail -n 1)"
+    latest_tag="$(latest_release_tag 2>/dev/null || true)"
   fi
   if ! [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     print_err "无法获取合法目标版本，请设置 SBM_UPDATE_VERSION=vX.Y.Z。"
@@ -692,7 +688,18 @@ update_script() {
 # 菜单 1：先更新项目文件（有新版本时），再用新代码安装/更新组件并重渲染配置。
 # install_core 只会按“当前进程内存里的代码”渲染配置，因此代码更新后必须换进程执行。
 latest_release_tag() {
-  local refs
+  local resolved refs
+  # 最新发布 tag：跟随公开 releases/latest 网页重定向（无需 git），
+  # 失败再回退 git 协议；只读公开重定向，不调用 GitHub APIs。
+  if command_exists curl; then
+    resolved="$(curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 \
+      -o /dev/null -w '%{url_effective}' \
+      "https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null || true)"
+    if [[ "$resolved" =~ ^https://github\.com/${REPO_OWNER}/${REPO_NAME}/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      return 0
+    fi
+  fi
   command_exists git || return 1
   refs="$(git ls-remote --tags --refs "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" 2>/dev/null)" || return 1
   printf '%s\n' "$refs" |
