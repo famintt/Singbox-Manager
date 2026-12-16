@@ -359,11 +359,31 @@ EOF
   systemctl enable "${WATCHDOG_TIMER_NAME}" >/dev/null 2>&1 || return 1
 }
 
+# util-linux setpriv 支持服务启动所需的全部参数；BusyBox setpriv 同名存在但
+# 不识别 --reuid/--inh-caps/--ambient-caps，必须实际执行一次才能判定。
+# 探针保持与真实启动一致的 6 个选项，后接 true（测试 stub 依赖该参数个数）。
+setpriv_usable_path() {
+  local setpriv_path
+  command_exists setpriv || return 1
+  setpriv_path="$(command -v setpriv 2>/dev/null)" || return 1
+  "${setpriv_path}" --reuid=0 --regid=0 --init-groups \
+    --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
+    --no-new-privs true >/dev/null 2>&1 || return 1
+  printf '%s\n' "${setpriv_path}"
+}
+
+setpriv_supports_service_flags() {
+  setpriv_usable_path >/dev/null
+}
+
 create_openrc_units() {
   prepare_service_permissions || return 1
-  command_exists setpriv || { print_err "OpenRC 专用用户启动需要 util-linux setpriv。"; return 1; }
-  local mem_line gogc_line check_timeout
+  local setpriv_path mem_line gogc_line check_timeout
   local mem_limit gc_value
+  setpriv_path="$(setpriv_usable_path)" || {
+    print_err "OpenRC 专用用户启动需要 util-linux setpriv（当前 setpriv 不支持所需选项）。"
+    return 1
+  }
   mem_line=""
   gogc_line=""
   mem_limit="$(go_mem_limit_value core)" || return 1
@@ -379,7 +399,7 @@ create_openrc_units() {
 
 name="${SERVICE_NAME}"
 description="Singbox Manager"
-command="$(command -v setpriv)"
+command="${setpriv_path}"
 command_args="--reuid=singbox-manager --regid=singbox-manager --init-groups --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs ${SINGBOX_BIN} run -c ${CONFIG_FILE}"
 command_background=true
 pidfile="${PID_FILE}"
@@ -645,17 +665,18 @@ reload_service() {
 }
 
 # P3：等待一组 TCP 端口可探活（就绪自检核心）。
-#   重试次数默认 20（SBM_READINESS_RETRIES），间隔默认 1s（SBM_READINESS_INTERVAL）；
+#   重试次数默认 60（SBM_READINESS_RETRIES），间隔默认 1s（SBM_READINESS_INTERVAL）；
 #   每次探活 1s 超时。UDP 节点不在此列（见 verify_data_plane_ready）。
-#   慢机（低配 VPS/高负载）sing-box 从 exec 到监听可能 >15s，历史固定 3 次
-#   （约 6s）会在就绪前误判并回滚；最后一轮失败后不再空 sleep。
+#   慢机（低配 VPS/高负载）sing-box 从 exec 到监听可能 18-20s 甚至更久，
+#   固定 3 次（约 6s）或 20 次都会在就绪前误判并回滚；60 次提供足够窗口，
+#   最后一轮失败后不再空 sleep。
 await_tcp_ports() {
-  local host="$1" ports="$2" tries="${3:-${SBM_READINESS_RETRIES:-20}}"
+  local host="$1" ports="$2" tries="${3:-${SBM_READINESS_RETRIES:-60}}"
   local interval="${SBM_READINESS_INTERVAL:-1}"
   local attempt port all_ok job idx end
   local -a port_list=() jobs=()
   [ -n "${ports}" ] || return 0
-  [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries=20
+  [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries=60
   [[ "${interval}" =~ ^[0-9]+([.][0-9]+)?$ ]] || interval=1
   for port in ${ports}; do
     [[ "${port}" =~ ^[0-9]+$ ]] && port_list+=("${port}")
@@ -733,7 +754,7 @@ start_service() {
   # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
   stop_service || return 1
   socks5_whitelist_apply || { print_err "SOCKS5 白名单应用失败，服务保持停止。"; return 1; }
-  local mem_limit gc_value attempt wait_tries wait_interval
+  local mem_limit gc_value attempt wait_tries wait_interval setpriv_path
   mem_limit="$(go_mem_limit_value core)" || return 1
   gc_value="$(resource_go_gc_value)" || return 1
   if systemd_available; then
@@ -759,8 +780,11 @@ start_service() {
     local -a env_prefix=()
     [ -z "$mem_limit" ] || env_prefix+=(GOMEMLIMIT="$mem_limit")
     env_prefix+=(GOGC="$gc_value")
-    command_exists setpriv || { print_err "专用账户启动需要 util-linux setpriv。"; return 1; }
-    (exec_without_manager_lock env "${env_prefix[@]}" setpriv --reuid=singbox-manager --regid=singbox-manager --init-groups \
+    setpriv_path="$(setpriv_usable_path)" || {
+      print_err "专用账户启动需要 util-linux setpriv（当前 setpriv 不支持所需选项）。"
+      return 1
+    }
+    (exec_without_manager_lock env "${env_prefix[@]}" "${setpriv_path}" --reuid=singbox-manager --regid=singbox-manager --init-groups \
       --inh-caps=+net_bind_service --ambient-caps=+net_bind_service --no-new-privs \
       "${SINGBOX_BIN}" run -c "${CONFIG_FILE}") >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     write_pid_file "${PID_FILE}" "$!" || return 1

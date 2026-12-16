@@ -41,5 +41,36 @@ printf 'dependency-regressions: shared cloudflared retained with no local Argo o
   ensure_dependencies || fail alpine_already_provisioned
   [ "$(cat "$TEMP/installed")" = gcompat ] || fail alpine_duplicate_install
   if missing_tool=setpriv deps_present; then fail missing_setpriv; fi
+
+  # BusyBox setpriv 同名存在但不认 --reuid 等参数：能力探测必须拒绝，
+  # ensure_dependencies 应触发 util-linux 安装，安装后探测恢复通过。
+  mkdir -p "$TEMP/util-bin" "$TEMP/busybox-bin"
+  cat >"$TEMP/busybox-bin/setpriv" <<'BUSYBOX_SETPRIV'
+#!/bin/sh
+echo "setpriv: unrecognized option: reuid=singbox-manager" >&2
+exit 1
+BUSYBOX_SETPRIV
+  chmod 0755 "$TEMP/busybox-bin/setpriv"
+  (
+    unset missing_tool
+    PATH="$TEMP/util-bin:$TEMP/busybox-bin:$PATH"
+    export PATH
+    hash -r
+    pkg_install() {
+      printf '%s\n' "$*" >>"$TEMP/busybox-installed"
+      case " $* " in
+        *" util-linux "*)
+          printf '#!/usr/bin/env bash\nshift 6\nexec "$@"\n' >"$TEMP/util-bin/setpriv"
+          chmod 0755 "$TEMP/util-bin/setpriv"
+          ;;
+      esac
+    }
+    if deps_present; then fail busybox_setpriv_accepted; fi
+    if (verify_runtime_prereqs 2>/dev/null); then fail busybox_setpriv_verify_accepted; fi
+    ensure_dependencies || fail busybox_setpriv_not_provisioned
+    grep -qw util-linux "$TEMP/busybox-installed" || fail busybox_setpriv_no_util_linux
+    deps_present || fail busybox_setpriv_still_rejected
+    (verify_runtime_prereqs) || fail busybox_setpriv_verify_failed
+  )
 )
-printf 'dependency-regressions: Alpine compatibility runtime and non-systemd setpriv checked\n'
+printf 'dependency-regressions: Alpine compatibility runtime, non-systemd setpriv and BusyBox setpriv capability probe checked\n'

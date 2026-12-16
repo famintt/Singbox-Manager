@@ -57,6 +57,9 @@ deps_present() {
   while IFS= read -r cmd; do
     command_exists "${cmd}" || return 1
   done < <(required_commands)
+  if ! systemd_available && ! setpriv_supports_service_flags; then
+    return 1
+  fi
   command_exists ss || command_exists netstat || return 1
   return 0
 }
@@ -78,6 +81,8 @@ ensure_dependencies() {
     fi
 
     pkg_install "${packages[@]}" || return 1
+    # 安装 util-linux 后清掉旧 BusyBox setpriv 的路径缓存，让新命令生效。
+    hash -r 2>/dev/null || true
   elif command_exists apk && ! apk info -e gcompat >/dev/null 2>&1; then
     pkg_install gcompat || return 1
   fi
@@ -90,6 +95,9 @@ verify_runtime_prereqs() {
     command_exists "${cmd}" || missing+=("${cmd}")
   done < <(required_commands)
 
+  if ! systemd_available && command_exists setpriv && ! setpriv_supports_service_flags; then
+    missing+=("setpriv(util-linux)")
+  fi
   if ! command_exists ss && ! command_exists netstat; then
     missing+=("ss/netstat")
   fi
