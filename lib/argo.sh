@@ -449,26 +449,9 @@ cloudflared_pin_cache_file() {
   printf '%s/cloudflared-pin.env' "${BASE_DIR}"
 }
 
-# 解析官方最新 tag：优先跟随公开 releases/latest 网页重定向（无需 git），
-# 失败再回退 git 协议；不调用 GitHub REST/GraphQL API。
+# 解析官方最新 tag：curl / wget / git 任一可用即可，不调用 GitHub REST/GraphQL API。
 cloudflared_latest_tag() {
-  local out tag resolved
-  if command_exists curl; then
-    resolved="$(curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 \
-      -o /dev/null -w '%{url_effective}' \
-      "https://github.com/cloudflare/cloudflared/releases/latest" 2>/dev/null || true)"
-    if [[ "$resolved" =~ ^https://github\.com/cloudflare/cloudflared/releases/tag/([0-9]{4}\.[0-9]+\.[0-9]+)$ ]]; then
-      printf '%s' "${BASH_REMATCH[1]}"
-      return 0
-    fi
-  fi
-  command_exists git || return 1
-  out="$(timeout 25 git ls-remote --tags --refs https://github.com/cloudflare/cloudflared 2>/dev/null)" || return 1
-  tag="$(printf '%s\n' "$out" |
-    sed -n 's#.*refs/tags/\([0-9]\{4\}\.[0-9]\{1,\}\.[0-9]\{1,\}\)$#\1#p' |
-    sort -V | tail -n 1)"
-  [ -n "$tag" ] || return 1
-  printf '%s' "$tag"
+  github_latest_release_tag cloudflare cloudflared '[0-9]{4}\.[0-9]+\.[0-9]+'
 }
 
 # 读取本地 pin 缓存中某版本某架构的摘要；缓存只记录我们自己下载并计算过的值。

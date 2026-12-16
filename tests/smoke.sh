@@ -1251,9 +1251,13 @@ assert_eval_true "候选版本探测默认 20 秒并有强制超时" 'awk "/^clo
 
 # --- v2.3.7 无 git 的版本发现（releases/latest 网页重定向）---
 assert_eval_true "latest_release_tag 跟随 releases/latest 网页重定向" 'out="$(command_exists() { return 0; }; curl() { printf "%s" "https://github.com/famintt/Singbox-Manager/releases/tag/v9.9.9"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.9" ]'
-assert_eval_true "latest_release_tag 重定向失败后仍可回退 git 协议" 'grep -q "git ls-remote" <(declare -f latest_release_tag)'
+assert_eval_true "版本发现 helper 保留 git 协议回退" 'grep -q "git ls-remote" <(declare -f github_latest_release_tag)'
 assert_eval_true "update_script 不再硬性要求 git" '! awk "/^update_script\(\)/,/^}/" "${ROOT_DIR}/lib/install.sh" | grep -q "未安装 git"'
 assert_eval_true "cloudflared_latest_tag 在无 git 时走网页重定向" 'out="$(command_exists() { [ "$1" = git ] && return 1; return 0; }; curl() { printf "%s" "https://github.com/cloudflare/cloudflared/releases/tag/2099.1.1"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.1.1" ]'
+# --- v2.3.8 版本发现：curl / wget / git 任一可用 ---
+assert_eval_true "无 curl 时 latest_release_tag 回退 wget 响应头" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/famintt/Singbox-Manager/releases/tag/v9.9.8\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.8" ]'
+assert_eval_true "无 curl/wget 时 latest_release_tag 回退 git 协议" 'out="$(command_exists() { case "$1" in curl|wget) return 1 ;; esac; return 0; }; git() { printf "abc\trefs/tags/v9.9.7\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.7" ]'
+assert_eval_true "cloudflared_latest_tag 在无 curl 时回退 wget" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/cloudflare/cloudflared/releases/tag/2099.2.2\n"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.2.2" ]'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1

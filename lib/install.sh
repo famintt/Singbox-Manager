@@ -688,22 +688,8 @@ update_script() {
 # 菜单 1：先更新项目文件（有新版本时），再用新代码安装/更新组件并重渲染配置。
 # install_core 只会按“当前进程内存里的代码”渲染配置，因此代码更新后必须换进程执行。
 latest_release_tag() {
-  local resolved refs
-  # 最新发布 tag：跟随公开 releases/latest 网页重定向（无需 git），
-  # 失败再回退 git 协议；只读公开重定向，不调用 GitHub APIs。
-  if command_exists curl; then
-    resolved="$(curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 \
-      -o /dev/null -w '%{url_effective}' \
-      "https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/latest" 2>/dev/null || true)"
-    if [[ "$resolved" =~ ^https://github\.com/${REPO_OWNER}/${REPO_NAME}/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-      printf '%s\n' "${BASH_REMATCH[1]}"
-      return 0
-    fi
-  fi
-  command_exists git || return 1
-  refs="$(git ls-remote --tags --refs "https://github.com/${REPO_OWNER}/${REPO_NAME}.git" 2>/dev/null)" || return 1
-  printf '%s\n' "$refs" |
-    sed -n 's@.*refs/tags/\(v[0-9]*\.[0-9]*\.[0-9]*\)$@\1@p' | sort -V | tail -n 1
+  # 最新发布 tag：curl / wget / git 任一可用即可，不调用 GitHub APIs。
+  github_latest_release_tag "${REPO_OWNER}" "${REPO_NAME}" 'v[0-9]+\.[0-9]+\.[0-9]+'
 }
 
 update_all() {

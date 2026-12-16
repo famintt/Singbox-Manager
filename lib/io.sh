@@ -172,3 +172,50 @@ generate_tag() {
   local prefix="$1"
   printf '%s-%s-%s' "$prefix" "$(date +%s)" "$(generate_hex 4)"
 }
+
+# 解析 GitHub 仓库最新 Release tag：依次尝试 curl 重定向、wget 响应头、git ls-remote，
+# 三种工具任一可用即可；只读公开页面/协议，不调用 GitHub REST/GraphQL API。
+# 用法：github_latest_release_tag <owner> <repo> <tag-regex>
+github_latest_release_tag() {
+  local owner="$1" repo="$2" pattern="$3"
+  local page="https://github.com/${owner}/${repo}/releases/latest"
+  local prefix="https://github.com/${owner}/${repo}/releases/tag/"
+  local resolved tag
+
+  if command_exists curl; then
+    resolved="$(curl -fsSL --retry 1 --connect-timeout 10 --max-time 30 \
+      -o /dev/null -w '%{url_effective}' "$page" 2>/dev/null || true)"
+    if [[ "$resolved" == "$prefix"* ]]; then
+      tag="${resolved#"$prefix"}"
+      if [[ "$tag" =~ ^(${pattern})$ ]]; then
+        printf '%s\n' "$tag"
+        return 0
+      fi
+    fi
+  fi
+
+  if command_exists wget; then
+    resolved="$(wget -S --spider -T 20 "$page" 2>&1 || true)"
+    tag="$(printf '%s\n' "$resolved" |
+      sed -n 's/^[[:space:]]*[Ll]ocation:[[:space:]]*//p' | head -n 1 | tr -d '\r')"
+    if [[ "$tag" == "$prefix"* ]]; then
+      tag="${tag#"$prefix"}"
+      if [[ "$tag" =~ ^(${pattern})$ ]]; then
+        printf '%s\n' "$tag"
+        return 0
+      fi
+    fi
+  fi
+
+  if command_exists git; then
+    resolved="$(git ls-remote --tags --refs "https://github.com/${owner}/${repo}.git" 2>/dev/null || true)"
+    tag="$(printf '%s\n' "$resolved" | sed -n 's@.*refs/tags/@@p' |
+      grep -E "^(${pattern})$" | sort -V | tail -n 1 || true)"
+    if [ -n "$tag" ]; then
+      printf '%s\n' "$tag"
+      return 0
+    fi
+  fi
+
+  return 1
+}
