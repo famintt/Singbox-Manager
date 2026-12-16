@@ -502,15 +502,21 @@ render_inbound_for_tag() {
     ;;
   snell)
     snell_version="${NODE_META[25]:-6}"
+    # Snell 走 TCP/QUIC：snell inbound 复用 listen 选项，补齐 TFO/keepalive，
+    # 与分享链接声明（tfo=true）和其余 TCP inbound 保持一致，减少握手 RTT。
     jq -n \
       --arg tag "$tag" \
       --arg password "$password" \
       --argjson port "$port" \
+      --argjson tfo "${__tfo}" \
+      --arg tka_iv "${__tka_iv}" \
       --argjson version "$snell_version" '{
         type: "snell",
         tag: $tag,
         listen: "::",
         listen_port: $port,
+        tcp_fast_open: $tfo,
+        tcp_keep_alive: $tka_iv,
         version: $version,
         psk: $password
       }'

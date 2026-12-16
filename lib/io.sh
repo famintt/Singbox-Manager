@@ -4,7 +4,9 @@ set -eEuo pipefail
 umask 077
 
 run_bounded() {
-  local seconds="${SBM_RUNTIME_TIMEOUT:-30}"
+  # 默认 60s：慢机/高负载下 `sing-box check` 实测 9-12s 偶发超 30s，
+  # 历史默认 30s 会把正常校验误判为超时并阻断启动/重载。上限仍为 120s。
+  local seconds="${SBM_RUNTIME_TIMEOUT:-60}"
   [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$seconds" -le 120 ] || return 1
   command_exists timeout || return 1
   timeout -k 2 "$seconds" "$@"

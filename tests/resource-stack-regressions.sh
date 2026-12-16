@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Synthetic state only: multiple installed managers share one memory pool.
+# shellcheck disable=SC2218  # resource_other_manager_counts is sourced first, then overridden for the small-host fixture below.
 set -eEuo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT/lib/resources.sh"

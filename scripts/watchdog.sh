@@ -228,7 +228,7 @@ ensure_singbox() {
 
 start_temp_tunnel() {
   local tag="$1"
-  local local_port pid_file log_file domain tmp_pid
+  local local_port pid_file log_file domain tmp_pid reason=""
   local_port="$(node_value "$tag" "port")"
   pid_file="${RUNTIME_DIR}/${tag}.pid"
   log_file="${LOG_DIR}/${tag}.cloudflared.log"
@@ -270,14 +270,15 @@ start_temp_tunnel() {
     fi
     release_lock
   else
+    reason="$(cloudflared_failure_reason "${log_file}")"
     kill_pid_file "${pid_file}" "${CLOUDFLARED_BIN}"
     try_acquire_lock || {
-      print_warn "等待 ${tag} 的临时 Argo 域名超时，且无法获取锁清除旧域名。"
+      print_warn "等待 ${tag} 的临时 Argo 域名超时${reason:+：${reason}}，且无法获取锁清除旧域名。"
       return 1
     }
     json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "" 2>/dev/null || true
     release_lock
-    print_warn "等待 ${tag} 的临时 Argo 域名超时（含 DNS 发布确认），已清除旧域名。"
+    print_warn "等待 ${tag} 的临时 Argo 域名超时（含 DNS 发布确认）${reason:+：${reason}}，已清除旧域名。"
   fi
 }
 

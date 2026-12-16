@@ -481,17 +481,39 @@ sub_tunnel_start() {
     install_cloudflared_bin || return 1
   fi
 
-  : >"${log}"
-  chmod 600 "${log}"
-  launch_cloudflared "${log}" --url "http://127.0.0.1:${port}" >/dev/null
-  pid="${CLOUDFLARED_LAST_PID}"
-  write_pid_file "${pid_file}" "${pid}"
-  # 订阅隧道只用于测试分发，域名出现在 cloudflared 日志即可；跳过 DoH
-  # 发布核验，避免弱网/NAT DNS 与 Bash 子 shell wait 组合卡住。
-  domain="$(SBM_ARGO_SKIP_DNS_VERIFY=1 wait_for_trycloudflare_domain_verified "${log}" 60 1 "${pid}" || true)"
-  if [ -z "${domain}" ]; then
+  # 与 start_argo_node 相同的快退重试：Cloudflare 429 限流会令 cloudflared
+  # 秒退，历史只报一次"启动失败"并退出；有限退避重试并带出日志原因。
+  local attempt quick_retries quick_backoff _delay failed_reason="" domain=""
+  quick_retries="${SBM_ARGO_QUICK_RETRIES:-2}"
+  [[ "${quick_retries}" =~ ^[0-9]{1,2}$ ]] || quick_retries=2
+  quick_backoff="${SBM_ARGO_QUICK_BACKOFF:-4}"
+  [[ "${quick_backoff}" =~ ^[1-9][0-9]{0,2}$ ]] || quick_backoff=4
+  for ((attempt = 1; attempt <= quick_retries + 1; attempt++)); do
+    : >"${log}"
+    chmod 600 "${log}"
+    launch_cloudflared "${log}" --url "http://127.0.0.1:${port}" >/dev/null
+    pid="${CLOUDFLARED_LAST_PID}"
+    write_pid_file "${pid_file}" "${pid}"
+    # 订阅隧道只用于测试分发，域名出现在 cloudflared 日志即可；跳过 DoH
+    # 发布核验，避免弱网/NAT DNS 与 Bash 子 shell wait 组合卡住。
+    domain="$(SBM_ARGO_SKIP_DNS_VERIFY=1 wait_for_trycloudflare_domain_verified "${log}" 60 1 "${pid}" || true)"
+    [ -n "${domain}" ] && break
+    failed_reason="$(cloudflared_failure_reason "${log}")"
+    # 与 start_argo_node 一致：只有进程提前退出（如 429 秒退）才快速重试；
+    # 进程仍存活却 60s 没写出域名时，杀进程直接报错，避免无意义地再等 N 轮。
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+      kill_pid_file "${pid_file}" "${CLOUDFLARED_BIN}" >/dev/null 2>&1 || true
+      break
+    fi
     kill_pid_file "${pid_file}" "${CLOUDFLARED_BIN}" >/dev/null 2>&1 || true
-    print_err "订阅临时隧道启动失败，日志：${log}"
+    if [ "${attempt}" -le "${quick_retries}" ]; then
+      _delay=$((quick_backoff * attempt))
+      print_warn "订阅临时隧道未就绪（第 ${attempt} 次尝试）${failed_reason:+：${failed_reason}}；${_delay}s 后重试。"
+      sleep "${_delay}"
+    fi
+  done
+  if [ -z "${domain}" ]; then
+    print_err "订阅临时隧道启动失败${failed_reason:+（${failed_reason}）}，日志：${log}"
     return 1
   fi
 

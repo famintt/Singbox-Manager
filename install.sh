@@ -47,10 +47,10 @@ umask 077
 
 REPO_OWNER="famintt"
 REPO_NAME="Singbox-Manager"
-PROJECT_VERSION="v2.3.5"
+PROJECT_VERSION="v2.3.6"
 PACKAGE_NAME="singbox-manager-${PROJECT_VERSION}.tar.gz"
 # 发布流程：scripts/build-release-bundle.sh 构建可复现 bundle，其 SHA256 与此处一致
-PACKAGE_SHA256="23006d0ccb824d25370e1e99b29377a8166f1cee33b0ab3ca4931ff6b45fdd9d"
+PACKAGE_SHA256="995278274478d992abf5fbaa53ffffd43098ff27809e70ed03ea90193a44be1a"
 PACKAGE_URL="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${PROJECT_VERSION}/${PACKAGE_NAME}"
 
 # P3：失败路径（下载中断、校验不通过、解包失败）会留下 mktemp 目录/文件；
@@ -102,7 +102,7 @@ download() {
 }
 
 run_bounded() {
-  local seconds="${SBM_RUNTIME_TIMEOUT:-30}"
+  local seconds="${SBM_RUNTIME_TIMEOUT:-60}"
   [[ "$seconds" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$seconds" -le 120 ] || return 1
   command -v timeout >/dev/null 2>&1 || return 1
   timeout -k 2 "$seconds" "$@"

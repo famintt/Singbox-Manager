@@ -222,6 +222,16 @@ prepare_service_permissions() {
   chown singbox-manager:singbox-manager "$path" && chmod 0600 "$path"
 }
 
+# 启动前的 `sing-box check` 超时（秒）：慢机/高负载下历史硬编码 30s 会让
+# systemd ExecStartPre / OpenRC start_pre 把仍在正常校验的进程杀掉，
+# 表现为服务永远起不来（start-limit 或启动即 failed）。默认 60，可用
+# SBM_CHECK_TIMEOUT 单独覆盖，或跟随 SBM_RUNTIME_TIMEOUT。
+service_check_timeout() {
+  local t="${SBM_CHECK_TIMEOUT:-${SBM_RUNTIME_TIMEOUT:-60}}"
+  [[ "$t" =~ ^[1-9][0-9]{0,2}$ ]] && [ "$t" -le 600 ] || t=60
+  printf '%s' "$t"
+}
+
 create_systemd_units() {
   prepare_service_permissions || return 1
   local mem_line=""
@@ -245,6 +255,8 @@ create_systemd_units() {
   fi
   # P2：放宽文件描述符上限，适配高连接数
   nofile_line="LimitNOFILE=1048576"
+  local check_timeout
+  check_timeout="$(service_check_timeout)"
 
   cat >"${SYSTEMD_SERVICE_FILE}" <<EOF
 [Unit]
@@ -258,7 +270,7 @@ Type=simple
 User=singbox-manager
 Group=singbox-manager
 WorkingDirectory=${BASE_DIR}
-ExecStartPre=/usr/bin/timeout -k 2 30 ${SINGBOX_BIN} check -c ${CONFIG_FILE}
+ExecStartPre=/usr/bin/timeout -k 2 ${check_timeout} ${SINGBOX_BIN} check -c ${CONFIG_FILE}
 ${mem_line}
 ${gogc_line}
 ${memory_high_line}
@@ -350,7 +362,7 @@ EOF
 create_openrc_units() {
   prepare_service_permissions || return 1
   command_exists setpriv || { print_err "OpenRC 专用用户启动需要 util-linux setpriv。"; return 1; }
-  local mem_line gogc_line
+  local mem_line gogc_line check_timeout
   local mem_limit gc_value
   mem_line=""
   gogc_line=""
@@ -360,6 +372,7 @@ create_openrc_units() {
   fi
   gc_value="$(resource_go_gc_value)" || return 1
   gogc_line="export GOGC=$gc_value"
+  check_timeout="$(service_check_timeout)"
 
   cat >"${OPENRC_SERVICE_FILE}" <<EOF
 #!/sbin/openrc-run
@@ -377,7 +390,7 @@ depend() {
 
 start_pre() {
   mkdir -p ${BASE_DIR}/logs ${RUNTIME_DIR}
-  timeout -k 2 30 ${SINGBOX_BIN} check -c ${CONFIG_FILE} >/dev/null
+  timeout -k 2 ${check_timeout} ${SINGBOX_BIN} check -c ${CONFIG_FILE} >/dev/null
   ${mem_line}
   ${gogc_line}
 }
@@ -631,41 +644,52 @@ reload_service() {
   return 0
 }
 
-# P3：等待一组 TCP 端口可探活（就绪自检核心，SBM_READINESS_RETRIES 次重试，
-# 每次探活 1s 超时、间隔 1s）。UDP 节点不在此列（见 verify_data_plane_ready）。
+# P3：等待一组 TCP 端口可探活（就绪自检核心）。
+#   重试次数默认 20（SBM_READINESS_RETRIES），间隔默认 1s（SBM_READINESS_INTERVAL）；
+#   每次探活 1s 超时。UDP 节点不在此列（见 verify_data_plane_ready）。
+#   慢机（低配 VPS/高负载）sing-box 从 exec 到监听可能 >15s，历史固定 3 次
+#   （约 6s）会在就绪前误判并回滚；最后一轮失败后不再空 sleep。
 await_tcp_ports() {
-  local host="$1" ports="$2" tries="${3:-${SBM_READINESS_RETRIES:-3}}"
-  local attempt port all_ok job
+  local host="$1" ports="$2" tries="${3:-${SBM_READINESS_RETRIES:-20}}"
+  local interval="${SBM_READINESS_INTERVAL:-1}"
+  local attempt port all_ok job idx end
   local -a port_list=() jobs=()
   [ -n "${ports}" ] || return 0
-  [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries=3
+  [[ "${tries}" =~ ^[1-9][0-9]*$ ]] || tries=20
+  [[ "${interval}" =~ ^[0-9]+([.][0-9]+)?$ ]] || interval=1
   for port in ${ports}; do
     [[ "${port}" =~ ^[0-9]+$ ]] && port_list+=("${port}")
   done
   [ "${#port_list[@]}" -gt 0 ] || return 0
   for ((attempt = 1; attempt <= tries; attempt++)); do
     all_ok=1
-    if [ "${#port_list[@]}" -gt 1 ] && [ "${#port_list[@]}" -le 16 ]; then
-      jobs=()
-      for port in "${port_list[@]}"; do
-        (probe_tcp_port "${host}" "${port}" 1 >/dev/null 2>&1) &
-        jobs+=("$!")
-      done
-      for job in "${jobs[@]}"; do
-        if ! wait "${job}" 2>/dev/null; then
-          all_ok=0
-        fi
+    if [ "${#port_list[@]}" -gt 1 ]; then
+      # 分批并行（每批 16 个）：端口多时旧实现退化为逐个串行，
+      # 一次 attempt 就能吃掉 N 秒，远超则就绪窗口。
+      idx=0
+      while [ "${idx}" -lt "${#port_list[@]}" ]; do
+        end=$((idx + 16))
+        [ "${end}" -le "${#port_list[@]}" ] || end="${#port_list[@]}"
+        jobs=()
+        for ((; idx < end; idx++)); do
+          (probe_tcp_port "${host}" "${port_list[idx]}" 1 >/dev/null 2>&1) &
+          jobs+=("$!")
+        done
+        for job in "${jobs[@]}"; do
+          if ! wait "${job}" 2>/dev/null; then
+            all_ok=0
+          fi
+        done
+        [ "${all_ok}" = 1 ] || break
       done
     else
-      for port in "${port_list[@]}"; do
-        if ! probe_tcp_port "${host}" "${port}" 1; then
-          all_ok=0
-          break
-        fi
-      done
+      probe_tcp_port "${host}" "${port_list[0]}" 1 || all_ok=0
     fi
     [ "${all_ok}" = 1 ] && return 0
-    sleep 1
+    # Last attempt: return straight to caller instead of an extra sleep.
+    if [ "${attempt}" -lt "${tries}" ]; then
+      sleep "${interval}"
+    fi
   done
   return 1
 }
@@ -691,7 +715,7 @@ verify_data_plane_ready() {
     return 0
   fi
   ports="${ports# }"
-  if await_tcp_ports "127.0.0.1" "${ports}" 3; then
+  if await_tcp_ports "127.0.0.1" "${ports}"; then
     print_ok "数据面就绪：${tcp_count} 个 TCP 入站端口可探测。"
     return 0
   fi
@@ -709,7 +733,7 @@ start_service() {
   # Stop before installing a new guard; failed firewall setup must never leave a listener exposed.
   stop_service || return 1
   socks5_whitelist_apply || { print_err "SOCKS5 白名单应用失败，服务保持停止。"; return 1; }
-  local mem_limit gc_value attempt
+  local mem_limit gc_value attempt wait_tries wait_interval
   mem_limit="$(go_mem_limit_value core)" || return 1
   gc_value="$(resource_go_gc_value)" || return 1
   if systemd_available; then
@@ -741,9 +765,17 @@ start_service() {
       "${SINGBOX_BIN}" run -c "${CONFIG_FILE}") >>"${BASE_DIR}/logs/sing-box.log" 2>&1 </dev/null &
     write_pid_file "${PID_FILE}" "$!" || return 1
   fi
-  for attempt in 1 2 3; do
+  # 慢机（load 25-27）上 systemd Restart 退避/进程初始化可能要十几秒才稳定；
+  # 历史只等 3 次×1s 就判"未保持运行"并 stop_service，形成启动失败死循环。
+  wait_tries="${SBM_START_WAIT_RETRIES:-15}"
+  [[ "${wait_tries}" =~ ^[1-9][0-9]*$ ]] || wait_tries=15
+  wait_interval="${SBM_START_WAIT_INTERVAL:-1}"
+  [[ "${wait_interval}" =~ ^[0-9]+([.][0-9]+)?$ ]] || wait_interval=1
+  for ((attempt = 1; attempt <= wait_tries; attempt++)); do
     if service_is_running; then break; fi
-    sleep 1
+    if [ "${attempt}" -lt "${wait_tries}" ]; then
+      sleep "${wait_interval}"
+    fi
   done
   if ! service_is_running; then
     print_err "sing-box 启动后未保持运行。"

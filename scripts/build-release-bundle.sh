@@ -2,6 +2,17 @@
 set -eEuo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REFRESH=0
+for _arg in "$@"; do
+  case "${_arg}" in
+  --refresh) REFRESH=1 ;;
+  *)
+    echo "用法: $0 [--refresh]" >&2
+    echo "  --refresh  将 dist 内新包的 SHA-256 写回 install.sh 的 PACKAGE_SHA256，并重算 install.sh.sha256" >&2
+    exit 2
+    ;;
+  esac
+done
 case "${ROOT_DIR}" in
 /mnt/*)
   echo "[警告] 正在 WSL /mnt/* (DrvFs) 下构建：chmod 不生效，文件会被打包为 0755，哈希与 Linux/CI 不一致。" >&2
@@ -47,11 +58,30 @@ tar --format=gnu --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
 (
   cd "${DIST_DIR}"
   # 归一化为 "hash␣␣文件名"（双空格、无二进制标记 *），与 sb.sh 的解析逻辑严格一致
-  awk -v name="${PACKAGE_NAME}" '{ print $1 "  " name }' < <(sha256sum "${PACKAGE_NAME}") >checksums.txt
+awk -v name="${PACKAGE_NAME}" '{ print $1 "  " name }' < <(sha256sum "${PACKAGE_NAME}") >checksums.txt
 )
+
+# --refresh：发布构建时把本次包的实际 SHA-256 钉回 install.sh，避免 install.sh
+# 里的 PACKAGE_SHA256 停留在旧版本导致安装自校验拒绝新包。
+if [ "${REFRESH}" = "1" ]; then
+  package_sha256="$(awk '{ print $1 }' "${DIST_DIR}/checksums.txt")"
+  install_tmp="$(mktemp "${ROOT_DIR}/.install.sh.XXXXXX")"
+  trap 'rm -f "${install_tmp}"' EXIT
+  if ! awk -v sha="${package_sha256}" '
+    /^PACKAGE_SHA256=/ { print "PACKAGE_SHA256=\"" sha "\""; replaced++; next }
+    { print }
+    END { if (replaced != 1) exit 1 }
+  ' "${ROOT_DIR}/install.sh" >"${install_tmp}"; then
+    echo "错误: install.sh 中未能唯一定位 PACKAGE_SHA256 行" >&2
+    exit 1
+  fi
+  cat "${install_tmp}" >"${ROOT_DIR}/install.sh"
+  rm -f "${install_tmp}"
+  trap - EXIT
+fi
 
 # SUPPLY-01：install.sh 的校验值必须每次随发布重算。历史上这个文件长期停留在
 # 旧版本（仓库里那份与实际 install.sh 不符），用户按文档校验时会误判发布被篡改。
-awk -v name="install.sh" '{ print $1 "  " name }' < <(sha256sum install.sh) >install.sh.sha256
+awk -v name="install.sh" '{ print $1 "  " name }' < <(sha256sum "${ROOT_DIR}/install.sh") >"${ROOT_DIR}/install.sh.sha256"
 
 echo "Built ${DIST_DIR}/${PACKAGE_NAME}"

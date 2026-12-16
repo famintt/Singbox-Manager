@@ -148,6 +148,25 @@ parse_trycloudflare_domain() {
   grep -aoE '[a-z0-9-]+\.trycloudflare\.com' "$log_file" 2>/dev/null | tail -n 1
 }
 
+# 从 cloudflared 日志提取失败原因（最后一条相关行），用于临时隧道重试/超时提示。
+# Cloudflare 对临时隧道注册有限流（HTTP 429 Tunnelstore），旧实现只报"超时"，
+# 让限流与网络/DNS 故障无法区分；提示只做分类，不改变失败语义。
+cloudflared_failure_reason() {
+  local log_file="$1" line
+  [ -f "${log_file}" ] || return 0
+  line="$(grep -aiE 'ERR|FTL|429|Too Many Requests|Tunnelstore|failed to request quick Tunnel' "${log_file}" 2>/dev/null | tail -n 1 || true)"
+  [ -n "${line}" ] || return 0
+  line="$(printf '%s' "${line}" | tr -d '\r' | sed 's/^[[:space:]]*//')"
+  case "${line}" in
+    *429*|*"Too Many Requests"*|*"too many requests"*|*"rate limit"*|*"Rate limit"*)
+      printf 'Cloudflare 临时隧道注册被限流（HTTP 429）' ;;
+    *Tunnelstore*|*"failed to request quick Tunnel"*)
+      printf 'Cloudflare 临时隧道注册失败：%s' "${line:0:160}" ;;
+    *)
+      printf '%s' "${line:0:180}" ;;
+  esac
+}
+
 wait_for_trycloudflare_domain() {
   local log_file="$1"
   local timeout="${2:-60}"
@@ -281,11 +300,15 @@ wait_for_trycloudflare_domain_verified() {
   local timeout="${2:-60}"
   local retry="${3:-1}"
   local pid="${4:-}"
-  local domain attempt deadline
+  local domain attempt deadline domain_poll="${SBM_ARGO_DOMAIN_POLL:-1}" dns_poll="${SBM_ARGO_DNS_POLL:-2}"
+  # domain_poll 参与整数累加（elapsed=$((elapsed + interval))），只接受正整数，
+  # 避免 SBM_ARGO_DOMAIN_POLL=1.5 之类小数触发算术错误；dns_poll 仅用于 sleep，可带小数。
+  [[ "${domain_poll}" =~ ^[1-9][0-9]{0,2}$ ]] || domain_poll=1
+  [[ "${dns_poll}" =~ ^[0-9]+([.][0-9]+)?$ ]] || dns_poll=2
 
   for attempt in 0 1 2; do
     [ "${attempt}" -le "${retry}" ] || break
-    domain="$(wait_for_trycloudflare_domain "${log_file}" "${timeout}" 2 "${pid}" || true)"
+    domain="$(wait_for_trycloudflare_domain "${log_file}" "${timeout}" "${domain_poll}" "${pid}" || true)"
     [ -n "${domain}" ] || continue
     # NAT/弱网环境可跳过 DoH 发布核验（日志已出现域名即认为注册成功），
     # 避免个别 DNS 环境卡住安装流程。
@@ -303,7 +326,7 @@ wait_for_trycloudflare_domain_verified() {
         return 0
       fi
       print_warn "临时域名 ${domain} 尚未进入公共 DNS，等待发布后重试..."
-      sleep 5
+      sleep "${dns_poll}"
     done
   done
 
@@ -573,23 +596,47 @@ start_argo_node() {
     return 0
   fi
 
-  launch_cloudflared "${log_file}" --url "http://127.0.0.1:${port}" >/dev/null || return 1
-  local _pid="${CLOUDFLARED_LAST_PID}"
-  write_pid_file "${pid_file}" "${_pid}" || return 1
-
-  # 等待域名出现且确认公共 DNS 已发布（DoH 核验，防"看似成功实则不可解析"）；
-  # 传入 pid：进程假死/提前退出时快速失败，不等满 60s 超时
-  if domain="$(wait_for_trycloudflare_domain_verified "${log_file}" 60 1 "${_pid}")"; then
-    if ! argo_node_is_running "$tag" || ! json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "${domain}"; then
+  # 临时隧道：Cloudflare 偶发 429（Tunnelstore 限流）会让 cloudflared 秒退。
+  # 进程异常快速退出时按 SBM_ARGO_QUICK_BACKOFF×尝试次数 退避后重试
+  # （最多 SBM_ARGO_QUICK_RETRIES 次额外尝试，默认 2）；若进程仍活着只是
+  # 域名/DNS 未就绪（已等满 60s 窗口）则不重试，避免重复注册占额度。
+  local _pid attempt quick_retries quick_backoff _delay domain="" failed_reason=""
+  quick_retries="${SBM_ARGO_QUICK_RETRIES:-2}"
+  [[ "${quick_retries}" =~ ^[0-9]{1,2}$ ]] || quick_retries=2
+  quick_backoff="${SBM_ARGO_QUICK_BACKOFF:-4}"
+  [[ "${quick_backoff}" =~ ^[1-9][0-9]{0,2}$ ]] || quick_backoff=4
+  for ((attempt = 1; attempt <= quick_retries + 1; attempt++)); do
+    : >"${log_file}" || return 1
+    chmod 600 "${log_file}" || return 1
+    launch_cloudflared "${log_file}" --url "http://127.0.0.1:${port}" >/dev/null || return 1
+    _pid="${CLOUDFLARED_LAST_PID}"
+    write_pid_file "${pid_file}" "${_pid}" || return 1
+    # 等待域名出现且确认公共 DNS 已发布（DoH 核验，防"看似成功实则不可解析"）；
+    # 传入 pid：进程假死/提前退出时快速失败，不等满 60s 超时
+    domain="$(wait_for_trycloudflare_domain_verified "${log_file}" 60 1 "${_pid}" || true)"
+    if [ -n "${domain}" ]; then
+      if argo_node_is_running "$tag" && json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "${domain}"; then
+        return 0
+      fi
       cleanup_argo_pid "${pid_file}"
+      print_err "临时 Argo 隧道 ${tag} 的进程已退出，域名 ${domain} 未保存，节点暂不可用。"
       return 1
     fi
-  else
-    cleanup_argo_pid "${pid_file}"
-    json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "" 2>/dev/null || true
-    print_err "等待 ${tag} 的临时 Argo 域名超时（含 DNS 发布确认）。"
-    return 1
-  fi
+    failed_reason="$(cloudflared_failure_reason "${log_file}")"
+    # 进程已退出才值得快速重试；仍存活说明是域名/DNS 发布超时，再等同一进程无意义。
+    argo_node_is_running "$tag" || cleanup_argo_pid "${pid_file}"
+    if [ "${attempt}" -le "${quick_retries}" ] && ! argo_node_is_running "$tag"; then
+      _delay=$((quick_backoff * attempt))
+      print_warn "临时 Argo 隧道 ${tag} 未就绪（第 ${attempt}/${quick_retries} 次失败）${failed_reason:+：${failed_reason}}；${_delay}s 后重试。"
+      sleep "${_delay}"
+      continue
+    fi
+    break
+  done
+  cleanup_argo_pid "${pid_file}"
+  json_set_field "${NODES_FILE}" "${tag}" "endpoint_domain" "" 2>/dev/null || true
+  print_err "等待 ${tag} 的临时 Argo 域名超时（含 DNS 发布确认）${failed_reason:+：${failed_reason}}。"
+  return 1
 }
 
 restart_all_argo_nodes() {
