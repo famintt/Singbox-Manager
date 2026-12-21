@@ -1258,6 +1258,10 @@ assert_eval_true "cloudflared_latest_tag 在无 git 时走网页重定向" 'out=
 assert_eval_true "无 curl 时 latest_release_tag 回退 wget 响应头" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/famintt/Singbox-Manager/releases/tag/v9.9.8\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.8" ]'
 assert_eval_true "无 curl/wget 时 latest_release_tag 回退 git 协议" 'out="$(command_exists() { case "$1" in curl|wget) return 1 ;; esac; return 0; }; git() { printf "abc\trefs/tags/v9.9.7\n"; }; latest_release_tag 2>/dev/null)" && [ "$out" = "v9.9.7" ]'
 assert_eval_true "cloudflared_latest_tag 在无 curl 时回退 wget" 'out="$(command_exists() { [ "$1" = curl ] && return 1; return 0; }; wget() { printf "  Location: https://github.com/cloudflare/cloudflared/releases/tag/2099.2.2\n"; }; cloudflared_latest_tag 2>/dev/null)" && [ "$out" = "2099.2.2" ]'
+# --- v2.3.9 SNI 候选与默认值改为冷门大学域名 ---
+assert_eval_true "SNI 候选使用大学域名" 'sni_candidates | grep -qx "www.waikato.ac.nz" && sni_candidates | grep -qx "www.hku.hk" && ! sni_candidates | grep -qx "pypi.org"'
+assert_eval_true "默认 SNI 改为大学域名" 'grep -q "DEFAULT_REALITY_SERVER=\"www.waikato.ac.nz\"" "${ROOT_DIR}/sb.sh" && grep -q "DEFAULT_TLS_SERVER=\"www.waikato.ac.nz\"" "${ROOT_DIR}/sb.sh"'
+assert_eval_true "interface 下拉列表同步大学域名" 'grep -q "www.ethz.ch" "${ROOT_DIR}/interface/index.html" && ! grep -q "pypi.org" "${ROOT_DIR}/interface/index.html"'
 echo "冒烟测试结果：通过 ${PASS}，失败 ${FAIL}"
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
