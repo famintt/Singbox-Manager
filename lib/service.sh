@@ -49,10 +49,25 @@ pid_matches_binary() {
   local pid="$1"
   local binary="$2"
   [ -n "${pid}" ] && [ -n "${binary}" ] || return 1
-  local exe=""
+  local exe="" arg
+  local -a argv=()
   exe="$(readlink -f "/proc/${pid}/exe" 2>/dev/null || true)"
   [ -n "${exe}" ] || return 1
-  [ "${exe}" = "${binary}" ] || [ "${exe}" = "${binary} (deleted)" ]
+  if [ "${exe}" = "${binary}" ] || [ "${exe}" = "${binary} (deleted)" ]; then
+    return 0
+  fi
+  # Alpine gcompat 等 ELF 解释器场景：内核记录的 /proc/PID/exe 是加载器
+  # （ld-linux*/ld-musl*），真实程序路径只在 argv 里。只在 exe 确为加载器、
+  # 且 argv 中精确出现预期二进制时才认，避免把无关进程当成本实例。
+  case "${exe##*/}" in
+  ld-linux*.so* | ld-musl*.so*)
+    mapfile -d '' -t argv <"/proc/${pid}/cmdline" 2>/dev/null || return 1
+    for arg in "${argv[@]}"; do
+      [ "${arg}" = "${binary}" ] && return 0
+    done
+    ;;
+  esac
+  return 1
 }
 
 pid_matches_binary_or_alive() {

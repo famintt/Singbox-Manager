@@ -575,6 +575,25 @@ if [ -d /proc ] && command -v sleep >/dev/null 2>&1; then
   kill "${_pb_pid}" 2>/dev/null || true
 fi
 
+# Alpine gcompat/ELF loader：/proc/PID/exe 指向加载器时需按 argv 认出真实二进制。
+if command -v sleep >/dev/null 2>&1; then
+  _sleep_bin="$(command -v sleep)"
+  for _cand in /lib/ld-musl-*.so.1 /lib/ld-linux-*.so* /lib64/ld-linux-*.so* /usr/lib/*-linux-gnu/ld-linux-*.so*; do
+    [ -x "${_cand}" ] || continue
+    "${_cand}" "${_sleep_bin}" 20 &
+    _ld_pid=$!
+    sleep 0.3
+    if kill -0 "${_ld_pid}" 2>/dev/null && [[ "$(readlink "/proc/${_ld_pid}/exe" 2>/dev/null || true)" == *ld-*.so* ]]; then
+      assert_eval_true "pid_matches_binary 识别 ELF 加载器启动的程序" 'pid_matches_binary "'"${_ld_pid}"'" "'"${_sleep_bin}"'"'
+      assert_eval_false "pid_matches_binary 加载器场景仍拒绝无关程序" 'pid_matches_binary "'"${_ld_pid}"'" "/nonexistent/other-binary"'
+      kill "${_ld_pid}" 2>/dev/null || true
+      break
+    fi
+    kill "${_ld_pid}" 2>/dev/null || true
+    wait "${_ld_pid}" 2>/dev/null || true
+  done
+fi
+
 # --- 自签证书与回退逻辑 ---
 assert_eval_true "ensure_tls_material 生成证书" 'pair="$(ensure_tls_material tag_tls www.bing.com)"; [ -f "${pair%|*}" ] && [ -f "${pair#*|}" ]'
 # 9.4：优先 ECDSA P-256；OpenSSL 不支持 EC 的环境回退 RSA-2048

@@ -29,7 +29,7 @@
 
 代码更新的 .update-stage 为0600数据文件，不执行其中内容。菜单会标记未完成阶段；update_all按回执续跑代码或组件。只有组件完整成功才删除回执，不把代码成功显示为整次更新成功。
 
-卸载前生成 /var/backups/singbox-manager/uninstall-current，含文件包、SHA256、运行状态、watchdog cron及恢复脚本。恢复脚本在校验和解包前持有同一外部flock，恢复完成前保持互斥；未取得锁时不解包。归档白名单使用无斜杠字面正则歧义的路径字符串/单元名检查，并逐段拒绝父目录穿越。生成脚本必须实际执行到解包与运行恢复，仅通过bash -n不能证明嵌入awk有效。停止、依赖回执保存或删除失败返回非零并保留恢复材料；按提示执行 bash /var/backups/singbox-manager/uninstall-current/recover.sh。完成后先核验恢复包再移走备份；已有恢复包会阻止直接再次卸载。系统依赖包、共享mtp与cloudflared保留，避免影响同机其他管理器；恢复包不承诺恢复包管理器状态。
+卸载前生成 /var/backups/singbox-manager/uninstall-current，含文件包、SHA256、运行状态、watchdog cron及恢复脚本。恢复脚本在校验和解包前持有同一外部flock，恢复完成前保持互斥；未取得锁时不解包。归档白名单使用无斜杠字面正则歧义的路径字符串/单元名检查，并逐段拒绝父目录穿越。生成脚本必须实际执行到解包与运行恢复，仅通过bash -n不能证明嵌入awk有效。停止、依赖回执保存或删除失败返回非零并保留恢复材料；按提示执行 bash /var/backups/singbox-manager/uninstall-current/recover.sh。完成后先核验恢复包再移走备份；已完成的恢复包（stage=completed）会在下一次卸载前自动归档为 uninstall-prev-*，未完成（非 completed）的恢复包仍会阻止再次卸载。系统依赖包、共享mtp与cloudflared保留，避免影响同机其他管理器；恢复包不承诺恢复包管理器状态。
 
 新显式sub_machine不接受空格、斜杠、控制字节或任意标点；节点显示名不受这一别名规则影响。旧已保存别名按原slug兼容，不自动重命名远端数据。默认稳定身份仍独立保存。
 

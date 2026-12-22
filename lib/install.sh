@@ -1184,9 +1184,21 @@ SBM_UNINSTALL_TABLE
 }
 
 uninstall_snapshot() {
-  local txn="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}/uninstall-current" path
+  local root="${SBM_UNINSTALL_BACKUP_ROOT:-/var/backups/singbox-manager}"
+  local txn="${root}/uninstall-current" path prev
   local -a paths=()
-  [ ! -e "$txn" ] || { print_err "已有卸载恢复包，请先检查 $txn 后重试。"; return 1; }
+  # 上一次成功卸载会保留 uninstall-current（stage=completed）。再次卸载时把它
+  # 归档到 uninstall-prev-*，否则“安装→卸载→再安装→再卸载”会被旧恢复包永久卡住
+  # （实机复测 IDN/SG-Oracle-nat 即如此）。未完成的恢复包仍拒绝覆盖，保护现场。
+  if [ -e "$txn" ]; then
+    if [ -f "$txn/stage" ] && [ "$(cat "$txn/stage" 2>/dev/null)" = completed ]; then
+      prev="${root}/uninstall-prev-$(date +%Y%m%d-%H%M%S)-$$"
+      mv -f -- "$txn" "$prev" || { print_err "上一次卸载恢复包归档失败：$txn"; return 1; }
+      print_info "上一次卸载恢复包已归档：$prev"
+    else
+      print_err "已有卸载恢复包，请先检查 $txn 后重试。"; return 1
+    fi
+  fi
   install -d -m 0700 "$txn" || return 1
   for path in "$BASE_DIR" "$LIB_DIR" "$INSTALL_BIN" "$SYSTEMD_SERVICE_FILE" "$SYSTEMD_WATCHDOG_SERVICE_FILE" "$SYSTEMD_WATCHDOG_TIMER_FILE" "$OPENRC_SERVICE_FILE"; do
     [ ! -e "$path" ] || paths+=("${path#/}")

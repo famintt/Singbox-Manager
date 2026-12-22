@@ -59,7 +59,7 @@ clash_api_enabled() {
 # BUG-09：UDP 端口（TUIC/HY2）也必须能识别——旧实现固定用 ss -tlnpH，
 # 只覆盖 TCP，对 UDP 端口恒返回空，doctor 的"占用者"提示对 UDP 协议全部失灵。
 port_owner_name() {
-  local port="$1" proto="${2:-any}" dump line
+  local port="$1" proto="${2:-any}" dump line name pid real
   command_exists ss || {
     printf ''
     return 0
@@ -76,7 +76,24 @@ port_owner_name() {
     printf ''
     return 0
   }
-  sed -n 's/.*users:(("\([^"]*\)".*/\1/p' <<<"${line}"
+  name="$(sed -n 's/.*users:(("\([^"]*\)".*/\1/p' <<<"${line}" | head -n 1)"
+  # Alpine gcompat：sing-box 经 ld-linux/ld-musl 启动时 comm 显示为加载器名
+  # （如 ld-musl-aarch64），直接比对 "sing-box" 会失败并把自身误判成“其他进程占用”。
+  # 仅在这种加载器名下，用 ss 给出的 pid 读 cmdline 还原真实程序名。
+  case "${name}" in
+  ld-linux* | ld-musl*)
+    pid="$(sed -n 's/.*pid=\([1-9][0-9]*\).*/\1/p' <<<"${line}" | head -n 1)"
+    if [[ "${pid}" =~ ^[1-9][0-9]*$ ]] && [ -r "/proc/${pid}/cmdline" ]; then
+      real="$(tr '\0' '\n' <"/proc/${pid}/cmdline" 2>/dev/null | awk '
+        NR == 1 { prev = $0; next }
+        prev == "--argv0" || prev == "--" { n = split($0, p, "/"); print p[n]; exit }
+        { prev = $0 }
+      ')"
+      [ -n "${real}" ] && name="${real}"
+    fi
+    ;;
+  esac
+  printf '%s' "${name}"
 }
 
 # 挑一个空闲的 clash api 端口：默认 19990，被占时在 20000-39999 随机试 20 次

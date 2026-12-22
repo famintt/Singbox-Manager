@@ -21,7 +21,7 @@ acquire_lock() { [ "$MODE" != lock ] || return 1; touch "$TEMP/locked"; }
 release_lock() { rm -f "$TEMP/locked"; }
 retire_legacy_otter() {
   [ -f "$TEMP/locked" ] || fail retirement_without_lock
-  [ ! -e "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current" ] || fail retirement_after_snapshot
+  [ "$MODE" = reuse ] || [ ! -e "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current" ] || fail retirement_after_snapshot
   [ "$MODE" != retirement ]
 }
 iter_node_tags() { [ "$MODE" != inventory ] || return 1; printf 'tunnel\n'; }
@@ -76,6 +76,34 @@ for MODE in lock retirement inventory tunnel sub service firewall disable-main d
   fi
 done
 printf 'uninstall-regressions: 13 lock/retirement/inventory/stop/systemd-disable/daemon-reload/receipt-copy/delete/success cases passed\n'
+
+# A completed uninstall receipt is kept for recovery; a later uninstall must
+# rotate it instead of being blocked forever. An incomplete receipt still blocks.
+for REUSE_STAGE in completed prepared; do
+  REUSE_CASE="$TEMP/reuse-$REUSE_STAGE"
+  BASE_DIR="$REUSE_CASE/base"; LIB_DIR="$REUSE_CASE/lib"; INSTALL_BIN="$REUSE_CASE/bin/sbm"
+  SINGBOX_BIN="$REUSE_CASE/bin/sing-box"; MTP_BIN_PATH="$REUSE_CASE/bin/mtp"
+  SYSTEMD_SERVICE_FILE="$REUSE_CASE/units/main"; SYSTEMD_WATCHDOG_SERVICE_FILE="$REUSE_CASE/units/watchdog"
+  SYSTEMD_WATCHDOG_TIMER_FILE="$REUSE_CASE/units/timer"; OPENRC_SERVICE_FILE="$REUSE_CASE/units/openrc"
+  WATCHDOG_TARGET="$BASE_DIR/watchdog.sh"; LOCK_FILE="$TEMP/external.lock"
+  SBM_UNINSTALL_BACKUP_ROOT="$REUSE_CASE/backups"
+  MODE=reuse
+  mkdir -p "$BASE_DIR" "$LIB_DIR" "$REUSE_CASE/bin" "$REUSE_CASE/units" "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current"
+  printf old >"$BASE_DIR/config"; printf old >"$LIB_DIR/module"
+  printf old >"$INSTALL_BIN"; printf old >"$SINGBOX_BIN"; printf old >"$MTP_BIN_PATH"
+  printf '%s\n' "$REUSE_STAGE" >"$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current/stage"
+  : >"$TEMP/messages"
+  if [ "$REUSE_STAGE" = completed ]; then
+    uninstall_project || fail completed_backup_blocked_reinstall_uninstall
+    [ ! -e "$BASE_DIR" ] || fail completed_backup_reuse_left_files
+    [ "$(cat "$SBM_UNINSTALL_BACKUP_ROOT/uninstall-current/stage")" = completed ] || fail completed_backup_new_receipt
+    ls -d "$SBM_UNINSTALL_BACKUP_ROOT"/uninstall-prev-* >/dev/null 2>&1 || fail completed_backup_not_archived
+  else
+    ! uninstall_project || fail incomplete_backup_allowed_uninstall
+    [ -f "$BASE_DIR/config" ] || fail incomplete_backup_removed_files
+  fi
+done
+printf 'uninstall-regressions: completed backup rotates, incomplete backup still blocks\n'
 # Run the generated recovery entry against an actually held local flock.
 # Only privileged identity/path boundaries are replaced; no archive operation may run.
 mkdir -p "$TEMP/recovery-bin" "$TEMP/recovery-locks"
